@@ -119,7 +119,7 @@ color or drag it into a new order on the settings page.
   | --- | --- |
   | 🔒 | Claude Code moved to another account, but Lockstep is locked and can't follow. Unlock and it catches up by itself |
   | ≠ | The browser and Claude Code are on different accounts. Open Lockstep and click **Sync browser to Claude Code** |
-  | `!` | This account's session has expired. Log in again with Add account |
+  | `!` | This account's saved sign-in has ended: someone clicked Log out on claude.ai, or it expired. Lockstep notices a log-out the moment it happens. Sign in again with Add account |
   | `NEW` | A fresh login is waiting to be saved |
 
 claude.ai renews its session cookie from time to time. Lockstep saves the

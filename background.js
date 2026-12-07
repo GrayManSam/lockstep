@@ -161,6 +161,7 @@ async function snapshotInto(state, account) {
   account.orgUuid = orgUuidOf(cookies) || account.orgUuid || null;
   account.savedAt = Date.now();
   account.needsRelogin = false;
+  delete account.endedAt;
 }
 
 async function reloadClaudeTabs() {
@@ -231,7 +232,7 @@ async function updateBadge(stateArg) {
     behind && locked ? "Locked: unlock to follow Claude Code" : null,
     behind && !locked ? "Not in sync: open Lockstep to sync" : null,
     !behind && locked ? "Locked" : null,
-    active?.needsRelogin ? "Needs re-login" : null
+    active?.needsRelogin ? "Signed out: use Add account to sign in again" : null
   ]
     .filter(Boolean)
     .join("\n");
@@ -355,7 +356,8 @@ async function switchTo(id, source = "user") {
   logCookieNames(`restored "${target.label}"`, targetCookies);
 
   state.activeId = id;
-  target.needsRelogin = !(await isLoggedIn());
+  // A sign-in claude.ai ended stays dead even though its cookie restores fine.
+  target.needsRelogin = Boolean(target.endedAt) || !(await isLoggedIn());
   await setState(state);
   await chrome.storage.session.remove(ADDING_KEY);
   await chrome.storage.session.set({ [CHECK_KEY]: { id, until: Date.now() + 20_000 } });
@@ -807,6 +809,28 @@ chrome.tabs.onUpdated.addListener(async (_tabId, info, tab) => {
     await setState(state);
     await updateBadge(state);
   });
+});
+
+// The site ended the sign-in: "Log out" on claude.ai (or the session simply
+// expired). That kills the saved copy too, so say so now rather than at the next
+// switch. Lockstep's own switches remove cookies through the API ("explicit"),
+// so they never land here; a renewal ("overwrite") is followed by a fresh cookie.
+const SITE_ENDED = new Set(["expired", "expired_overwrite", "overwrite"]);
+chrome.cookies.onChanged.addListener(async ({ cookie, removed, cause }) => {
+  if (!removed || cookie.name !== SESSION_COOKIE || cookie.partitionKey) return;
+  if (cookie.domain.replace(/^\./, "") !== "claude.ai" || !SITE_ENDED.has(cause)) return;
+  await new Promise((r) => setTimeout(r, 500)); // let a renewal's new cookie land
+  await exclusive(async () => {
+    if (await isLoggedIn()) return; // renewed, or someone already logged back in
+    const state = await getState();
+    const account = state.accounts.find((a) => a.id === state.activeId);
+    if (!account || account.needsRelogin) return;
+    account.needsRelogin = true;
+    account.endedAt = Date.now();
+    await setState(state);
+    await updateBadge(state);
+    console.info("[Lockstep] claude.ai ended the saved sign-in of", account.label);
+  }).catch((err) => console.warn("[Lockstep] sign-out check failed:", err?.message || err));
 });
 
 // During Add account, save the new login as soon as it appears. claude.ai sets

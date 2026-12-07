@@ -79,7 +79,10 @@ function stub(locked) {
         sendMessage: (msg, cb) => setTimeout(() => cb({ ok: true, data: VIEW }), 0),
         openOptionsPage() {}
       },
-      storage: { session: { onChanged: { addListener() {} } } }
+      storage: {
+        session: { onChanged: { addListener() {} } },
+        local: { get: async () => ({}), set: async () => {} } // the log-out tip shows, as on a first run
+      }
     };
   </script>`;
 }

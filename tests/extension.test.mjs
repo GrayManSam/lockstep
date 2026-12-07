@@ -14,7 +14,7 @@ const PEOPLE = {
   B: { email: "bo.sample@example.org", name: "Bo Sample", org: "org-bbbb" },
   C: { email: "cy.example@example.com", name: "Cy Example", org: "org-aaaa" } // A's teammate
 };
-const SECRETS = ["SECRET-A1", "SECRET-A2", "SECRET-B1", "SECRET-B2", "SECRET-C1", "CF-SECRET"];
+const SECRETS = ["SECRET-A1", "SECRET-A2", "SECRET-A3", "SECRET-B1", "SECRET-B2", "SECRET-C1", "CF-SECRET"];
 
 // claude.ai identity endpoint, answered from whichever sessionKey is live.
 globalThis.fetch = async () => {
@@ -419,6 +419,41 @@ test("the exclusion list can't remove the login itself", async () => {
   }
   const v = await message(chrome, "setSettings", { settings: { exclude: ["cf_*", " __cf_bm ", ""] } });
   assert.deepEqual(v.state.settings.exclude, ["cf_*", "__cf_bm"]);
+});
+
+test("logging out on claude.ai flags the saved sign-in at once; Lockstep's own switches and renewals don't", async () => {
+  const emit = (cause) => {
+    const cookie = [...chrome._jar.values()].find((c) => c.name === "sessionKey");
+    for (const [k, c] of chrome._jar) if (c.name === "sessionKey") chrome._jar.delete(k);
+    chrome._events.onCookie.forEach((fn) => fn({ cookie, removed: true, cause }));
+  };
+  const flagged = async () => {
+    await new Promise((r) => setTimeout(r, 650));
+    const v = await message(chrome, "getState");
+    return v.state.accounts.find((a) => a.id === v.state.activeId)?.needsRelogin;
+  };
+  await message(chrome, "switchTo", { id: ids.A });
+
+  emit("explicit"); // an extension (ours) cleared it
+  assert.equal(await flagged(), false);
+  await message(chrome, "switchTo", { id: ids.A });
+
+  emit("overwrite"); // claude.ai renewed it...
+  chrome._setLive("sessionKey", "SECRET-A2"); // ...and the new one arrives
+  assert.equal(await flagged(), false);
+
+  emit("expired_overwrite"); // Log out on claude.ai
+  assert.equal(await flagged(), true);
+  assert.equal(chrome._badge, "!");
+  await message(chrome, "switchTo", { id: ids.B });
+  const back = await message(chrome, "switchTo", { id: ids.A });
+  assert.match(back.note, /expired: use Add account/, "still flagged after switching back");
+
+  // Signing in again clears it.
+  login("A", "SECRET-A3");
+  await message(chrome, "addCurrent", { label: "" });
+  assert.equal(await flagged(), false);
+  await message(chrome, "switchTo", { id: ids.B });
 });
 
 test("messages from web pages are ignored", () => {

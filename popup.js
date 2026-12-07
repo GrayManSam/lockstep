@@ -188,10 +188,33 @@ $("manage").addEventListener("click", () => chrome.runtime.openOptionsPage());
 $("open-claude").addEventListener("click", () => send("openClaude").then(() => window.close()));
 $("filter").addEventListener("input", () => view && render({ ...view, note: null }));
 
+// Logging out on claude.ai ends the saved copy too. Say it until the user has seen it.
+const TIP_KEY = "lockstep_tip_logout_seen";
+function showLogoutTip(v) {
+  if (!v.state.accounts.length) return;
+  Promise.resolve()
+    .then(() => chrome.storage.local.get(TIP_KEY))
+    .then((got) => ($("tip-logout").hidden = Boolean(got?.[TIP_KEY])))
+    .catch(() => {}); // a tip must never break the popup
+}
+$("tip-logout-ok").addEventListener("click", () => {
+  $("tip-logout").hidden = true;
+  Promise.resolve()
+    .then(() => chrome.storage.local.set({ [TIP_KEY]: Date.now() }))
+    .catch(() => {});
+});
+
 send("getState")
   .then((v) => {
     render(v);
-    if (v.adding && !v.loggedIn) {
+    showLogoutTip(v);
+    const ended = v.state.accounts.find((a) => a.id === v.state.activeId && a.needsRelogin);
+    if (ended && !v.loggedIn) {
+      notify(
+        `${ended.label} was signed out on claude.ai, which ended its saved sign-in. ` +
+          "Click ⇥ Add account and sign in to it again; next time, switch here instead of logging out."
+      );
+    } else if (v.adding && !v.loggedIn) {
       notify("Waiting for you to log in on the claude.ai tab. Open this popup again after logging in.", true);
     } else if (!v.loggedIn) {
       notify(

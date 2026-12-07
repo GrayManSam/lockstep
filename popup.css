@@ -46,6 +46,22 @@ h1 {
   font-size: 12px;
 }
 
+.tip {
+  margin: 0 0 10px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: #2f2a1c;
+  border: 1px solid #5a4b22;
+  color: #ecd9a0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.tip button {
+  display: block;
+  margin: 6px 0 0 auto;
+}
+
 .status.ok {
   background: #1f2f26;
   border-color: #2f5140;
