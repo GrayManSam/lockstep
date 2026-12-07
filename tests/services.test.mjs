@@ -81,7 +81,7 @@ test("ChatGPT and Grok stay off until Chrome grants their site", async () => {
   await assert.rejects(message(chrome, "addCurrent", { service: "bing" }), /Unknown service/);
 
   chrome._grant(SERVICES.chatgpt.origins);
-  v = await turnOn("chatgpt");
+  v = await turnOn("chatgpt", { follow: false }); // off here, so the bridge test can turn it on
   assert.equal(v.state.services.chatgpt.settings.enabled, true);
   assert.deepEqual(v.state.services.chatgpt.settings.exclude, ["cf_clearance", "__cf_bm", "_cfuvid"]);
   assert.deepEqual(Object.keys(v.live), ["claude", "chatgpt"]);
@@ -140,7 +140,8 @@ test("switching ChatGPT accounts swaps every chunk and never touches claude.ai",
 
 test("Grok: grok.com, x.ai and Grok Build web cookies travel together", async () => {
   chrome._grant(SERVICES.grok.origins);
-  await turnOn("grok");
+  const on = await turnOn("grok");
+  assert.equal(on.state.services.grok.settings.follow, true, "follow is on by default");
   grokLogin("G");
   let v = await message(chrome, "addCurrent", { service: "grok", label: "Grok main" });
   const [g] = v.state.services.grok.accounts;
@@ -222,7 +223,7 @@ test("the bridge's First Chair report: follow Codex's sign-in only when asked, k
   });
   await new Promise((r) => setTimeout(r, 30));
   let v = await message(chrome, "getState");
-  assert.equal(v.state.services.chatgpt.activeId, ids.D, "follow is off by default for ChatGPT");
+  assert.equal(v.state.services.chatgpt.activeId, ids.D, "follow turned off: the browser stays put");
   assert.deepEqual(v.bridge.cli.chatgpt.profiles, [
     { profile: "personal", email: PEOPLE.C.email, usedPercent: 38, status: "ready" }
   ]);
