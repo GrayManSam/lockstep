@@ -8,7 +8,7 @@ param(
 )
 # Every copy of Lockstep (lib/ids.js has the same list): GitHub, then the Chrome Web Store.
 $GitHubId = "gnchncfdfflcghlhhccjdlgjkmjfgcba"
-$StoreId = "" # set once the Chrome Web Store assigns it
+$StoreId = "edkkekeommhnneecpbpmkbegggemifmb" # Chrome Web Store
 $ExtensionIds = @($GitHubId) + @($StoreId | Where-Object { $_ }) + $ExtensionId
 foreach ($id in $ExtensionIds) {
   if ($id -notmatch '^[a-p]{32}$') { throw "not an extension ID: $id" }

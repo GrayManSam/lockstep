@@ -88,9 +88,8 @@ Then tick all three certifications.
 
 Public, all regions. Free.
 
-## After the store assigns the ID
+## The store ID
 
-The dashboard shows the item's ID as soon as the draft exists. Put it in
-`STORE_ID` in `lib/ids.js`, `bridge/install.sh` and `bridge/install.ps1`, rebuild,
-and upload the new zip before submitting, so the store copy and the GitHub copy
-can hand accounts to each other and the bridge answers both.
+The store assigned `edkkekeommhnneecpbpmkbegggemifmb`. It is `STORE_ID` in
+`lib/ids.js`, `bridge/install.sh` and `bridge/install.ps1`, so the store copy and
+the GitHub copy can hand accounts to each other and the bridge answers both.

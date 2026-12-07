@@ -10,7 +10,7 @@ OLD_HOST_NAME="com.claude_account_switcher.cswap_bridge" # before the Lockstep n
 # Every copy of Lockstep (lib/ids.js has the same list): the GitHub copy, fixed by
 # the "key" in manifest.json, and the Chrome Web Store copy, whose ID the store set.
 GITHUB_ID="gnchncfdfflcghlhhccjdlgjkmjfgcba"
-STORE_ID="" # set once the Chrome Web Store assigns it
+STORE_ID="edkkekeommhnneecpbpmkbegggemifmb" # Chrome Web Store
 EXTENSION_IDS=("$GITHUB_ID")
 [ -n "$STORE_ID" ] && EXTENSION_IDS+=("$STORE_ID")
 UNINSTALL=0

@@ -59,8 +59,8 @@ and swaps the right one in when cswap switches.
 
 **1. The extension.** Either:
 
-- **Chrome Web Store** (Chrome and Brave): install Lockstep from its store page.
-  It updates itself.
+- **[Chrome Web Store](https://chromewebstore.google.com/detail/edkkekeommhnneecpbpmkbegggemifmb)**
+  (Chrome and Brave): install it from there. It updates itself.
 - **From GitHub**: download this repository (`git clone` or **Code → Download
   ZIP**), open `chrome://extensions` (or `brave://extensions`), turn on
   **Developer mode**, click **Load unpacked** and pick the repository folder.
