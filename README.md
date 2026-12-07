@@ -244,14 +244,15 @@ the popup moves the CLI too.
 - A terminal that runs a First Chair login directly (`CODEX_HOME=<its folder>
   codex`) doesn't change the default sign-in, so the browser can't see it.
   This is the same as `cswap run N`. Use `firstchair auth use` instead.
-- A Codex or Grok session that is already running keeps the account it started
-  with, and may write that login back when it renews it, which undoes the switch.
-  `firstchair auth use` therefore refuses while such sessions run on the default
-  sign-in, and names them. Quit them, or pass `--force` and restart them after.
-  If a login is written back anyway, Lockstep notices that it's the one First
-  Chair just replaced. The browser stays put, and the popup offers **Switch back**.
-  That runs `auth use` again, which also saves the written-back login into its
-  own profile, so its newest token isn't lost.
+- A Codex or Grok terminal that is already open keeps the account it started
+  with until you restart it. Switching still works while it's open: First Chair
+  switches, names the terminals left on the old login, and records them. If one
+  of them later writes its old login back when it renews it, Lockstep switches
+  back on its own and says so in the popup. Do that twice within five minutes
+  and it stops and asks you to restart that terminal. The bridge also has First
+  Chair save each new login into its profile as soon as it changes, so a
+  write-back never costs the other account its newest token. Signing back in
+  yourself after those terminals have closed is left alone.
 - Grok's site doesn't always say which email is signed in. If it doesn't, name
   the account when you save it. Lockstep recognises it by its session after
   that. Following needs the email, so set it in ⚙ → Accounts.

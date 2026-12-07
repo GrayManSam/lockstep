@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeChrome, message } from "./fake-chrome.mjs";
 import { SERVICES } from "../lib/services.js";
+import { cliLine } from "../lib/ui.js";
 
 const chrome = makeChrome();
 globalThis.chrome = chrome;
@@ -280,7 +281,7 @@ test("reverse sync: a ChatGPT click asks First Chair to switch Codex, and the ec
       const req = port.sent.find((m) => m.cmd === "use" && !m.answered);
       if (req) {
         req.answered = true;
-        port._emit({ type: "result", reqId: req.reqId, cmd: "use", ok: true, profile: "home", already: false });
+        port._emit({ type: "result", reqId: req.reqId, cmd: "use", ok: true, profile: "home", already: false, stale: 2 });
         return req;
       }
       await new Promise((r) => setTimeout(r, 5));
@@ -291,6 +292,7 @@ test("reverse sync: a ChatGPT click asks First Chair to switch Codex, and the ec
   const req = await answered;
   assert.deepEqual({ service: req.service, email: req.email }, { service: "chatgpt", email: PEOPLE.D.email });
   assert.match(v.note, /Codex switched to dev.tester@example.org \(First Chair home\)/);
+  assert.match(v.note, /2 open Codex terminals keep the old login until you restart it/);
 
   // First Chair reports the switch we asked for: the browser stays on D.
   port._emit({ type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.D.email }, profiles: [] });
@@ -322,7 +324,7 @@ test("a running Codex that writes its old login back doesn't drag the browser al
   let v = await message(chrome, "getState");
   assert.equal(v.state.services.chatgpt.activeId, ids.D, "the browser held still");
   assert.match(v.bridge.followNotes.chatgpt, /still running put cleo.sample@example.com back/);
-  assert.deepEqual(v.bridge.cli.chatgpt.reverted, { email: PEOPLE.C.email, target: PEOPLE.D.email, profile: "home" });
+  assert.deepEqual(v.bridge.cli.chatgpt.reverted, { email: PEOPLE.C.email, target: PEOPLE.D.email, profile: "home", repairable: false });
 
   const answered = (async () => {
     for (let i = 0; i < 100; i++) {
@@ -340,6 +342,35 @@ test("a running Codex that writes its old login back doesn't drag the browser al
   assert.equal((await answered).email, PEOPLE.D.email, "First Chair is asked to put D back");
   assert.match(v.note, /Codex is back on dev.tester@example.org/);
   await assert.rejects(message(chrome, "reapplyCli", { service: "claude" }), /cswap/);
+});
+
+test("the bridge switching back after an old terminal wrote its login back shows on the tab", async () => {
+  const port = chrome._port();
+  await turnOn("chatgpt", { follow: true });
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.D });
+  const at = Date.now() / 1000;
+  port._emit({
+    type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.D.email }, profiles: [], reverted: null,
+    repaired: { email: PEOPLE.C.email, target: PEOPLE.D.email, at }
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  const v = await message(chrome, "getState");
+  assert.deepEqual(v.bridge.cli.chatgpt.repaired, { email: PEOPLE.C.email, target: PEOPLE.D.email, at: at * 1000 });
+  const line = cliLine(v, "chatgpt", SERVICES.chatgpt);
+  assert.equal(line.level, "ok");
+  assert.match(line.text, /terminal still on cleo.sample@example.com wrote it back; switched back. Restart that terminal/);
+
+  // Written back again too soon after: held, with the terminal named.
+  port._emit({
+    type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.C.email }, profiles: [],
+    reverted: { email: PEOPLE.C.email, target: PEOPLE.D.email, profile: "home", repairable: true }
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  const held = await message(chrome, "getState");
+  assert.equal(held.state.services.chatgpt.activeId, ids.D, "the browser held still");
+  assert.match(cliLine(held, "chatgpt", SERVICES.chatgpt).text, /still on cleo.sample@example.com keeps writing it back/);
+  port._emit({ type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.D.email }, profiles: [] });
+  await new Promise((r) => setTimeout(r, 40));
 });
 
 test("ChatGPT's and Grok's CLI reports arriving together both stick", async () => {

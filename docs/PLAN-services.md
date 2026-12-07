@@ -117,6 +117,59 @@ A Codex or Grok session already running on the default sign-in keeps its account
 in memory. When it renews its tokens it may write them back, quietly reverting a
 `firstchair auth use`. A browser that follows would then be dragged back as well.
 
+Refusing to switch while such a session runs (the first version of this) made
+every switch fail for someone who keeps a Codex and a Grok terminal open all
+day. So the design is to switch anyway and make the write-back harmless:
+
+1. **Switch and record (First Chair):** `auth use` looks for provider processes
+   on the default home (Linux: `/proc/<pid>/environ`; macOS: `ps -E`, best
+   effort), still switches, names them, and records each as `{pid, started}`
+   in `<accounts>/<provider>/.last-use.json` with the target and previous
+   account (no tokens). `--strict` refuses instead.
+2. **Lose nothing (First Chair + bridge):** `auth sync` copies the default
+   sign-in into the profile holding its account when it's newer. The bridge
+   runs it whenever the default `auth.json` changes, so rotated refresh tokens
+   are always saved before anything can overwrite them.
+3. **Tell a revert from a choice (First Chair):** `auth current` reports
+   `staleRunning`, the recorded sessions still alive with the same start time
+   (a reused PID doesn't count), and `reverted` only while one is. Going back
+   to the old account after they've closed is the user's own sign-in.
+4. **Repair (bridge):** on such a revert the bridge runs `auth use` back to
+   the chosen profile by itself, at most once per five minutes per provider,
+   and reports `repaired`. A second write-back inside that window is held and
+   shown with the terminal's account named, and **Switch back** stays
+   available. When First Chair couldn't list sessions (`stale` null), a return
+   within 12 hours is held for the user, never repaired automatically.
+5. **Hold still (Lockstep):** the extension never follows a reported revert.
+   After a switch from the popup it says how many terminals keep the old login.
+
+## Releasing around the pending store review
+
+Adding websites to an extension's permission list triggers a longer store
+review. Chrome also turns an extension off for existing users until they approve
+new required access. So:
+
+- **ChatGPT and Grok sites are `optional_host_permissions`.** The update itself
+  asks for nothing new. Chrome asks only when someone turns on the ChatGPT or Grok
+  tab, and only for that site. Nobody's copy gets turned off, and Claude-only users
+  see no change. The listing's permission justifications still have to cover them.
+- **`main` stays at 0.2.0**, the version under review, and is tagged `v0.2.0`.
+  GitHub copies check `main`'s manifest version, so pushing 0.3.0 there early would
+  tell GitHub users to update before the store has the same version.
+- **The work happens on the `multi-service` branch.** Fixes that 0.2.0 needs land
+  on `main` first and are merged into the branch.
+- **Once 0.2.0 is approved**: merge `multi-service` into `main`, bump to 0.3.0,
+  tag `v0.3.0`, upload the store zip, and update LISTING.md, the permission
+  justifications and the screenshots in the same commit.
+- If the review is still open when 0.3.0 is ready, leave it alone. Cancelling it
+  to resubmit would restart the wait.
+
+## Edge case: a running session undoes a switch
+
+A Codex or Grok session already running on the default sign-in keeps its account
+in memory. When it renews its tokens it may write them back, quietly reverting a
+`firstchair auth use`. A browser that follows would then be dragged back as well.
+
 1. **Prevent (First Chair):** `auth use` looks for provider processes on the
    default home (Linux: `/proc/<pid>/environ`; macOS: `ps -E`, best effort). It
    refuses without `--force` and names them.

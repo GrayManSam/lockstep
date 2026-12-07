@@ -255,32 +255,57 @@ def last_use(provider: str) -> dict[str, Any] | None:
     previous = data.get("previous") if isinstance(data.get("previous"), dict) else {}
     profile = data.get("profile")
     at = data.get("at")
+    stale = data.get("stale")
     return {
         "at": float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
         "profile": profile if isinstance(profile, str) and PROFILE_NAME.fullmatch(profile) else None,
         "email": clean_email(data.get("email")),
         "previousEmail": clean_email(previous.get("email")),
+        # How many sessions the switch left on the old account; None when
+        # First Chair couldn't tell (or predates 0.1.0a4).
+        "stale": len(stale) if isinstance(stale, list) else None,
     }
 
 
-# A session writes its old login back when it renews its tokens, within hours of
-# a switch. After this long, going back to that account is the user's own login.
+# When First Chair couldn't list the sessions a switch left behind, a return to
+# the old account within this long is taken for one of them writing it back.
+# After it, it's the user's own login.
 REVERT_WINDOW_SECONDS = 12 * 3600
+# A session that keeps writing its login back is switched back at most this often.
+REPAIR_INTERVAL_SECONDS = 300
+
+
+def went_back(active_email: str | None, record: dict[str, Any] | None) -> bool:
+    """The default sign-in holds the account `auth use` replaced, not the one it chose."""
+    if not active_email or not record or not record["email"] or not record["previousEmail"]:
+        return False
+    now = active_email.lower()
+    return now == record["previousEmail"].lower() and now != record["email"].lower()
 
 
 def reverted(
-    active_email: str | None, record: dict[str, Any] | None, now: float | None = None
+    active_email: str | None, record: dict[str, Any] | None, now: float | None = None,
+    stale_running: int | None = None,
 ) -> dict[str, Any] | None:
-    """The default sign-in went back to the one `auth use` replaced: a running session wrote it back."""
-    if not active_email or not record or not record["email"] or not record["previousEmail"]:
+    """The default sign-in went back to the one `auth use` replaced: a running session wrote it back.
+
+    With the sessions the switch left on the old account recorded, it's a
+    revert only while one of them still runs (stale_running, from First
+    Chair), and then it's safe to repair on its own. Without that record, a
+    return within REVERT_WINDOW_SECONDS is held for the user to judge.
+    """
+    if not went_back(active_email, record):
         return None
+    assert record is not None and active_email is not None
+    found = {"email": active_email, "target": record["email"], "profile": record["profile"]}
+    if record.get("stale") is not None and stale_running is not None:
+        if record["stale"] == 0 or stale_running == 0:
+            return None
+        return {**found, "repairable": True}
     at = record.get("at")
     if at is None or (now if now is not None else time.time()) - at > REVERT_WINDOW_SECONDS:
         return None
-    now = active_email.lower()
-    if now == record["previousEmail"].lower() and now != record["email"].lower():
-        return {"email": active_email, "target": record["email"], "profile": record["profile"]}
-    return None
+    return {**found, "repairable": False}
 
 
 def _read_json(path: str) -> Any:
@@ -406,6 +431,10 @@ class Bridge:
         self._fc_usage: dict[str, dict[str, Any]] = {}
         self._fc_error: str | None = None
         self._cli_sent: dict[str, str] = {}
+        self._synced: dict[str, float | None] = {}
+        self._repaired: dict[str, dict[str, Any]] = {}
+        self._repair_tried: dict[str, float] = {}
+        self._reported: str | None = None
 
     # ---- First Chair and the default CLI sign-ins
 
@@ -432,11 +461,46 @@ class Bridge:
             self._fc_error = None
             self._fc_profiles, self._fc_usage = profiles, usage
 
+    def report(self, message: str) -> None:
+        """Sends a First Chair error once, not on every poll it keeps failing."""
+        if message != self._reported:
+            self._reported = message
+            send({"type": "error", "message": message})
+
+    def sync_default(self, provider: str) -> None:
+        """Saves the default sign-in's tokens into its First Chair profile when the file changed.
+
+        Providers rotate refresh tokens, so until then the default copy is the
+        only live one: a session writing an old account back would lose it.
+        """
+        if not self.firstchair or self._fc_error:
+            return  # Already failing: one error is enough.
+        try:
+            stamp: float | None = os.stat(os.path.join(default_home(provider), "auth.json")).st_mtime
+        except OSError:
+            stamp = None
+        if stamp is None or self._synced.get(provider) == stamp:
+            return
+        run_firstchair(self.firstchair, "auth", "sync", provider)
+        self._synced[provider] = stamp
+
+    def stale_running(self, provider: str, email: str | None, record: dict[str, Any] | None) -> int | None:
+        """How many sessions the last switch left on the old account still run, or None."""
+        if not self.firstchair or not record or not record.get("stale") or not went_back(email, record):
+            return None  # Only asked when it could be a revert.
+        try:
+            current = run_firstchair(self.firstchair, "auth", "current", provider)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            return None
+        value = current.get("staleRunning") if isinstance(current, dict) else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
     def cli_snapshot(self, service: str) -> dict[str, Any]:
         """What the browser may know about one service's CLI sign-ins."""
         provider = SERVICES[service]
         home = default_home(provider)
         email = home_email(provider, home)
+        record = last_use(provider)
         with self._fc_lock:
             names = list(self._fc_profiles.get(provider, []))
             usage = dict(self._fc_usage)
@@ -455,13 +519,37 @@ class Bridge:
             "found": bool(self.firstchair) or os.path.isdir(home),
             "active": {"email": email} if email else None,
             "profiles": profiles,
-            "reverted": reverted(email, last_use(provider)),
+            "reverted": reverted(email, record, stale_running=self.stale_running(provider, email, record)),
+            "repaired": self._repaired.get(provider),
         }
+
+    def repair(self, service: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+        """Puts back a First Chair switch that a session it left on the old account undid."""
+        found = snapshot.get("reverted")
+        provider = SERVICES[service]
+        if not found or not found.get("repairable") or not found.get("profile") or not self.firstchair or self._fc_error:
+            return snapshot
+        if time.time() - self._repair_tried.get(provider, 0) < REPAIR_INTERVAL_SECONDS:
+            return snapshot  # Written back again this soon, or it failed: leave it to the user.
+        self._repair_tried[provider] = time.time()
+        run_firstchair(self.firstchair, "auth", "use", provider, found["profile"], timeout=30)
+        self._repaired[provider] = {"email": found["email"], "target": found["target"], "at": time.time()}
+        self._synced.pop(provider, None)
+        return self.cli_snapshot(service)
 
     def publish_cli(self, force: bool = False) -> None:
         self.refresh_firstchair()
         for service in SERVICES:
+            provider = SERVICES[service]
+            try:
+                self.sync_default(provider)
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+                self.report(f"firstchair failed: auth sync {provider}: {str(exc)[-200:]}")
             snapshot = self.cli_snapshot(service)
+            try:
+                snapshot = self.repair(service, snapshot)
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+                self.report(f"firstchair failed: auth use {provider}: {str(exc)[-200:]}")
             key = json.dumps(snapshot, sort_keys=True)
             if force or key != self._cli_sent.get(service):
                 self._cli_sent[service] = key
@@ -506,8 +594,14 @@ class Bridge:
             if not names:
                 send({**reply, "ok": False, "error": f"No First Chair login for {email}."})
                 return
-            run_firstchair(self.firstchair, "auth", "use", SERVICES[service], names[0], timeout=30)
-            send({**reply, "ok": True, "profile": names[0], "already": False})
+            result = run_firstchair(self.firstchair, "auth", "use", SERVICES[service], names[0], timeout=30)
+            # Sessions on the old sign-in keep it until restarted; say how many.
+            left = set()
+            if isinstance(result, dict):
+                for key in ("runningPids", "callerPids"):
+                    if isinstance(result.get(key), list):
+                        left.update(p for p in result[key] if isinstance(p, int))
+            send({**reply, "ok": True, "profile": names[0], "already": False, "stale": len(left)})
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
             send({**reply, "ok": False, "error": str(exc)[-300:]})
             return

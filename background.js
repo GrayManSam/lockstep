@@ -545,7 +545,7 @@ async function switchTo(id, accountId, source = "user") {
     try {
       const res = await requestBridge({ cmd: "use", service: id, email: target.email }, 90_000);
       if (!res.ok) notes.push(`First Chair: ${res.error || "switch failed"}`);
-      else if (!res.already) notes.push(`${svc.cliName} switched to ${target.email} (First Chair ${res.profile}).`);
+      else if (!res.already) notes.push(`${svc.cliName} switched to ${target.email} (First Chair ${res.profile}).${staleNote(svc, res.stale)}`);
     } catch (err) {
       notes.push(`First Chair: ${err.message}`);
     }
@@ -1016,8 +1016,16 @@ function pickCli(msg) {
         ? {
             email: pickEmail(msg.reverted.email),
             target: pickEmail(msg.reverted.target),
-            profile: str(msg.reverted.profile, 40)
+            profile: str(msg.reverted.profile, 40),
+            // First Chair recorded the session that did it and it still runs, but the
+            // bridge already switched back once in the last few minutes.
+            repairable: msg.reverted.repairable === true
           }
+        : null,
+    // The bridge switched back after such a session wrote its old login back.
+    repaired:
+      pickEmail(msg?.repaired?.email) && pickEmail(msg?.repaired?.target) && Number.isFinite(msg.repaired.at)
+        ? { email: pickEmail(msg.repaired.email), target: pickEmail(msg.repaired.target), at: msg.repaired.at * 1000 }
         : null
   };
 }
@@ -1096,6 +1104,13 @@ async function refreshCswapAccounts() {
   return viewModel();
 }
 
+/** Open terminals keep the login they started with; say so after a switch. */
+function staleNote(svc, count) {
+  if (!Number.isInteger(count) || count < 1) return "";
+  const which = count === 1 ? `1 open ${svc.cliName} terminal keeps` : `${count} open ${svc.cliName} terminals keep`;
+  return ` ${which} the old login until you restart it; Lockstep switches back if it writes that login back.`;
+}
+
 /** Puts back the First Chair switch that a running session undid. */
 async function reapplyCli(id) {
   const svc = service(id);
@@ -1106,7 +1121,7 @@ async function reapplyCli(id) {
   const res = await requestBridge({ cmd: "use", service: id, email: revert.target }, 90_000);
   if (!res.ok) throw new Error(`First Chair: ${res.error || "switch failed"}`);
   await setFollowNote(id, null);
-  return viewModel({ note: `${svc.cliName} is back on ${revert.target}.` });
+  return viewModel({ note: `${svc.cliName} is back on ${revert.target}.${staleNote(svc, res.stale)}` });
 }
 
 /** Asks the bridge for First Chair's profiles of one service. A 0.1 bridge just says no. */
