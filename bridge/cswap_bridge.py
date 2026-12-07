@@ -411,11 +411,16 @@ def same_login(email: str | None, workspace: str | None, other_email: Any, other
     return not (workspace and other_workspace) or workspace == other_workspace
 
 
-# Token-like text scrubbed from First Chair's error output: JWTs, and long
-# unbroken runs with no path or word separators (paths and names stay readable).
+# Token-like text scrubbed from First Chair's error output: JWTs, keys and
+# tokens with a known prefix, and any run holding a long mixed-case-and-digit
+# segment. Paths and hyphenated names (no such segment) stay readable.
 SECRETISH = re.compile(
     r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"
-    r"|(?<![A-Za-z0-9_/.-])[A-Za-z0-9_+=]{40,}(?![A-Za-z0-9_/.-])"
+    r"|\b(?:sk|xai|rt|at|sess|ghp|gho|ghs|pk|key)[-_][A-Za-z0-9_\-.]{16,}"
+    r"|\bv1\.[A-Za-z0-9_\-.]{20,}"
+    r"|[A-Za-z0-9+/]{32,}={1,2}"
+    r"|[A-Za-z0-9_+=/.-]*(?=[A-Za-z0-9_+=]*[a-z])(?=[A-Za-z0-9_+=]*[A-Z])(?=[A-Za-z0-9_+=]*[0-9])"
+    r"[A-Za-z0-9_+=]{24,}[A-Za-z0-9_+=/.-]*"
 )
 
 
@@ -709,12 +714,15 @@ class Bridge:
                 if wanted:
                     matches = [p for p in matches if p["profile"] == wanted]
                 exact = [p for p in matches if workspace and p.get("workspace") == workspace]
+                active = snapshot["active"] or {}
+                if not exact and not workspace and not wanted and active.get("workspace"):
+                    # Unpinned: prefer the workspace Codex is already on, never move it.
+                    exact = [p for p in matches if p.get("workspace") == active["workspace"]]
                 chosen = exact or matches
                 names = [p["profile"] for p in chosen]
                 # "Already there" by email, and by workspace only when the request
                 # pinned one (a workspace, or a profile that names one).
                 pinned = workspace or ((chosen[0].get("workspace") if chosen else None) if wanted else None)
-                active = snapshot["active"] or {}
                 here = same_login(email, pinned, active.get("email"), active.get("workspace"))
                 # Already there, unless a stale session wrote it back and a profile can
                 # take it: then switch, so First Chair's record names the user's choice
@@ -787,8 +795,14 @@ class Bridge:
                 return
             try:
                 self.refresh_firstchair()
-                with self._cli_lock:
+                # Wait briefly for a poll in progress, but don't let a slow
+                # First Chair make the popup's request time out.
+                locked = self._cli_lock.acquire(timeout=5)
+                try:
                     snapshot = self.cli_snapshot(service)
+                finally:
+                    if locked:
+                        self._cli_lock.release()
                 send({**reply, "ok": True, **snapshot})
             except Exception as exc:  # noqa: BLE001
                 send({**reply, "ok": False, "error": f"cli check failed: {type(exc).__name__}"})

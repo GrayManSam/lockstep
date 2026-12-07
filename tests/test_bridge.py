@@ -763,6 +763,24 @@ class CliProcessTest(unittest.TestCase):
         answer = self.recv_until(lambda m: m.get("reqId") == 1)
         self.assertEqual((answer["ok"], answer["already"]), (True, True))
 
+    def test_picking_a_written_back_account_keeps_its_workspace(self) -> None:
+        accounts = Path(self.env["XDG_STATE_HOME"]) / "firstchair/accounts/codex"
+        write_codex(accounts / "ada-one", {"email": "ada.tester@example.com"}, workspace="w1")
+        write_codex(accounts / "ada-two", {"email": "ada.tester@example.com"}, workspace="w2")
+        record = accounts / ".last-use.json"
+        record.write_text(json.dumps({"at": time.time(), "profile": "personal", "email": "bo.sample@example.org",
+                                      "previous": {"profile": "ada-two", "email": "ada.tester@example.com"},
+                                      "stale": None}))
+        write_codex(self.codex, {"email": "ada.tester@example.com"}, workspace="w2")  # written back
+        self.start()
+        first = self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "chatgpt")
+        self.assertIsNotNone(first["reverted"])
+        self.send({"cmd": "use", "service": "chatgpt", "email": "ada.tester@example.com", "reqId": 1})
+        answer = self.recv_until(lambda m: m.get("reqId") == 1)
+        self.assertEqual(answer["profile"], "ada-two")
+        self.assertIn("auth use codex ada-two", self.log.read_text().splitlines())
+        self.assertNotIn("auth use codex ada-one", self.log.read_text().splitlines())
+
     def test_revert_rules(self) -> None:
         record = {"at": 1000.0, "profile": "b", "email": "bo@example.org", "previousEmail": "ada@example.com"}
         recorded = {**record, "stale": 1}
@@ -797,6 +815,12 @@ class CliProcessTest(unittest.TestCase):
         self.assertIn("boom", cswap_bridge.scrub(text))
         jwt = "eyJhbGciOiJub25lIn0.eyJlbWFpbCI6ImFAYi5jIn0.c2ln"
         self.assertNotIn("eyJ", cswap_bridge.scrub(f"bad token {jwt} here"))
+        for secret in ("sk-proj-" + "Ab3dE5fG7hJ9kL1mN3pQ5rS7", "sk-ant-api03-" + "x" * 40,
+                       "xai-" + "Zq8Wv7Ut6Sr5Qp4On3Ml2Kj1", "rt_" + "a" * 30 + "." + "B" * 20,
+                       "v1." + "MjAyNi0xMi0wNw" * 3, "abc/DEF+ghi/" + "Jk1Lm2No3Pq4Rs5Tu6Vw7Xy8Z" + "==",
+                       "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4"):
+            self.assertNotIn(secret, cswap_bridge.scrub(f"failed with {secret} today"), secret)
+            self.assertIn("failed with", cswap_bridge.scrub(f"failed with {secret} today"))
         # Paths and long names stay readable.
         for keep in ("Permission denied: '/home/someone/.local/state/firstchair/accounts/codex/personal/auth.json'",
                      "profile hello-county-workspace-personal-2026-backup not found"):
