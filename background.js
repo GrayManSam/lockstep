@@ -74,7 +74,7 @@ import {
 import { LOCKSTEP_IDS, UPDATE_MANIFEST_URL } from "./lib/ids.js";
 
 const CHECK_KEY = "cas_check"; // { id, service, until }: watch for a /login redirect after a switch
-const GUARD_KEY = "cas_guard"; // { email, until }: a cswap switch we asked for ourselves
+const GUARD_KEY = "cas_guard"; // { email, until, service }: a CLI switch we asked for ourselves
 const ADDING_KEY = "cas_adding"; // { since, service } while the Add-account flow waits for a login
 const ADDING_PAUSE_MS = 15 * 60_000; // an abandoned add stops pausing the follow after this
 const HANDED_KEY = "lockstep_handed_over"; // { to, at }: accounts were moved to the other copy
@@ -522,6 +522,18 @@ async function switchTo(id, accountId, source = "user") {
       notes.push(`cswap: ${err.message}`);
     }
   }
+  if (id !== "claude" && source !== "cli" && serviceSettings(state.settings, id).reverseSync && target.email && bridgeConnected()) {
+    await chrome.storage.session.set({
+      [GUARD_KEY]: { email: target.email, until: Date.now() + 30_000, service: id }
+    });
+    try {
+      const res = await requestBridge({ cmd: "use", service: id, email: target.email }, 40_000);
+      if (!res.ok) notes.push(`First Chair: ${res.error || "switch failed"}`);
+      else if (!res.already) notes.push(`${svc.cliName} switched to ${target.email} (First Chair ${res.profile}).`);
+    } catch (err) {
+      notes.push(`First Chair: ${err.message}`);
+    }
+  }
   if (id === "claude") postBridge({ cmd: "browser", email: target.email || null });
 
   return viewModel({ note: notes.join(" ") });
@@ -658,6 +670,7 @@ async function setSettings(patch) {
         next.enabled = p.enabled;
       }
       if (typeof p.follow === "boolean") next.follow = p.follow;
+      if (typeof p.reverseSync === "boolean") next.reverseSync = p.reverseSync;
       if (Array.isArray(p.exclude)) {
         next.exclude = cleanExclude(p.exclude);
         checkExclusions(id, next.exclude);
@@ -925,12 +938,11 @@ async function followCliOnce(id, force) {
     return null;
   }
 
-  if (id === "claude") {
-    const guard = (await chrome.storage.session.get(GUARD_KEY))[GUARD_KEY];
-    if (!force && guard && sameEmail(guard.email, cli.email) && Date.now() < guard.until) {
-      await chrome.storage.session.remove(GUARD_KEY); // the switch we asked for: already here
-      return null;
-    }
+  const guard = (await chrome.storage.session.get(GUARD_KEY))[GUARD_KEY];
+  const guardFor = guard && (guard.service || "claude") === id;
+  if (!force && guardFor && sameEmail(guard.email, cli.email) && Date.now() < guard.until) {
+    await chrome.storage.session.remove(GUARD_KEY); // the switch we asked for: already here
+    return null;
   }
 
   const box = slot(state, id);

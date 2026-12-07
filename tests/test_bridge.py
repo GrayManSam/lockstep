@@ -296,6 +296,13 @@ FAKE_FIRSTCHAIR = textwrap.dedent(
             {"account": "codex:work", "status": "exhausted", "used_percent": 100},
             {"account": "grok:side", "status": "Bad Status!", "used_percent": True},
         ]}))
+    elif args[:2] == ["auth", "use"] and args[2] == "codex":
+        # As First Chair does: the profile's login becomes the default sign-in.
+        src = os.path.join(os.environ["XDG_STATE_HOME"], "firstchair/accounts/codex", args[3], "auth.json")
+        dst = os.path.join(os.environ["CODEX_HOME"], "auth.json")
+        with open(src) as f, open(dst, "w") as g:
+            g.write(f.read())
+        print(json.dumps({"provider": "codex", "profile": args[3]}))
     else:
         sys.exit(2)
     """
@@ -534,6 +541,32 @@ class CliProcessTest(unittest.TestCase):
         self.assertNotIn(b"tokens", everything)
         calls = self.log.read_text().splitlines()
         self.assertEqual(calls, ["auth list", "auth usage"], "firstchair ran too often")
+
+    def test_use_switches_first_chair_and_reports_the_move(self) -> None:
+        self.start()
+        self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "grok")
+
+        self.send({"cmd": "use", "service": "chatgpt", "email": "BO.sample@example.org", "reqId": 7})
+        result = self.recv_until(lambda m: m.get("reqId") == 7)
+        self.assertEqual(result, {"type": "result", "reqId": 7, "cmd": "use", "ok": True,
+                                  "profile": "personal", "already": False})
+        moved = self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "chatgpt")
+        self.assertEqual(moved["active"], {"email": "bo.sample@example.org"})
+        self.assertIn("auth use codex personal", self.log.read_text().splitlines())
+
+        self.send({"cmd": "use", "service": "chatgpt", "email": "bo.sample@example.org", "reqId": 8})
+        self.assertTrue(self.recv_until(lambda m: m.get("reqId") == 8)["already"])
+
+        for bad, why in (
+            ({"service": "chatgpt", "email": "nobody@example.net"}, "No First Chair login"),
+            ({"service": "chatgpt", "email": "-rf"}, "Not an email"),
+            ({"service": "claude", "email": "bo.sample@example.org"}, "Unknown service"),
+        ):
+            self.send({"cmd": "use", "reqId": 9, **bad})
+            answer = self.recv_until(lambda m: m.get("reqId") == 9)
+            self.assertFalse(answer["ok"])
+            self.assertIn(why, answer["error"])
+        self.assertNotIn(SECRET.encode(), b"".join(self.raw))
 
     def test_firstchair_prints_garbage(self) -> None:
         self.start(FAKE_FC_MODE="garbage")

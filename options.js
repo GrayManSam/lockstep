@@ -236,7 +236,20 @@ function renderServices(v) {
       )
     );
 
-    block.append(legend, state, toggle, follow, field, save);
+    const reverse = document.createElement("label");
+    reverse.className = "check";
+    const rbox = document.createElement("input");
+    rbox.type = "checkbox";
+    rbox.checked = s.reverseSync;
+    rbox.disabled = !s.enabled;
+    rbox.addEventListener("change", () =>
+      run(() => send("setSettings", { settings: { services: { [id]: { reverseSync: rbox.checked } } } }))
+    );
+    const code = document.createElement("code");
+    code.textContent = `firstchair auth use ${id === "chatgpt" ? "codex" : "grok"}`;
+    reverse.append(rbox, " Also run ", code, ` when I switch in the browser (the account needs a First Chair login)`);
+
+    block.append(legend, state, toggle, follow, reverse, field, save);
     root.append(block);
   }
 }

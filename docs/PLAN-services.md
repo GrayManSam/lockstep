@@ -73,9 +73,13 @@ so one Grok snapshot carries both grok.com chat and Grok Build web.
 4. Grok tab: grok.com and x.ai jar, Grok CLI through First Chair, and tests.
 5. Docs, privacy, store listing, screenshots. Version 0.3.0, tag, zips. The store
    upload waits until Google approves 0.2.0.
-6. Later, and only if wanted: `firstchair auth use <provider> <profile>` in First
-   Chair, to bring reverse sync (click in the browser, the CLI follows) to Codex
-   and Grok.
+6. `firstchair auth use <provider> <profile>` in First Chair (0.1.0a4), the
+   counterpart of `cswap switch`. It makes a named login the default sign-in,
+   and first writes the current default back into the profile it came from,
+   because Codex refresh tokens rotate. The bridge's `use` command runs it, so
+   clicking an account in Lockstep switches the CLI too (opt-in, per service).
+   Switching in a terminal moves the browser, because the default sign-in
+   changed.
 
 ## Safety rules carried over
 

@@ -39,6 +39,11 @@ Extension -> host
       -> {"type": "result", "reqId": n, "cmd": "cli", "ok": true,
           "service": ..., "active": ..., "profiles": [...]}
          (an unknown service gives ok: false)
+  {"cmd": "use", "service": "chatgpt"|"grok", "email": "...", "reqId": n}
+      Makes the First Chair profile with that email the CLI's default sign-in
+      (`firstchair auth use <provider> <profile>`), as `switch` does with cswap.
+      -> {"type": "result", "reqId": n, "cmd": "use", "ok": true,
+          "profile": "...", "already": bool}, then a fresh "cli" message.
 
 Environment: CSWAP_BIN (path to cswap), FIRSTCHAIR_BIN (path to firstchair),
 CODEX_HOME, GROK_HOME, XDG_STATE_HOME, CAS_POLL_SECONDS (default 2.5).
@@ -431,6 +436,37 @@ class Bridge:
                     send({"type": "error", "message": message})
             first = False
 
+    def use(self, msg: dict[str, Any], reply: dict[str, Any]) -> None:
+        """Switches the CLI's default sign-in to the First Chair profile with this email."""
+        service = msg.get("service")
+        email = clean_email(msg.get("email"))
+        if not isinstance(service, str) or service not in SERVICES:
+            send({**reply, "ok": False, "error": "Unknown service."})
+            return
+        if not email:
+            send({**reply, "ok": False, "error": "Not an email address."})
+            return
+        if not self.firstchair:
+            send({**reply, "ok": False, "error": "firstchair not found on this computer."})
+            return
+        try:
+            self.refresh_firstchair(force=True)
+            snapshot = self.cli_snapshot(service)
+            if snapshot["active"] and snapshot["active"]["email"].lower() == email.lower():
+                send({**reply, "ok": True, "profile": None, "already": True})
+                return
+            names = [p["profile"] for p in snapshot["profiles"]
+                     if p["email"] and p["email"].lower() == email.lower()]
+            if not names:
+                send({**reply, "ok": False, "error": f"No First Chair login for {email}."})
+                return
+            run_firstchair(self.firstchair, "auth", "use", SERVICES[service], names[0], timeout=30)
+            send({**reply, "ok": True, "profile": names[0], "already": False})
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            send({**reply, "ok": False, "error": str(exc)[-300:]})
+            return
+        self.publish_cli()
+
     def status(self) -> dict[str, Any] | None:
         if not self.cswap:
             return None
@@ -481,6 +517,9 @@ class Bridge:
                 send({**reply, "ok": True, **self.cli_snapshot(service)})
             except Exception as exc:  # noqa: BLE001
                 send({**reply, "ok": False, "error": f"cli check failed: {type(exc).__name__}"})
+            return
+        if cmd == "use":
+            self.use(msg, reply)
             return
         if not self.cswap:
             send({**reply, "ok": False, "error": "cswap not found on this computer."})
