@@ -399,6 +399,23 @@ test("Codex in another workspace of the same email isn't shown as in sync", asyn
   assert.equal((await message(chrome, "getState")).bridge.cli.chatgpt.active.orgUuid, null);
 });
 
+test("Codex on a workspace the browser has no login for isn't followed into another one", async () => {
+  const port = chrome._port();
+  await turnOn("chatgpt", { follow: true });
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.C });
+  port._emit({
+    type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.D.email, workspace: "ws-not-saved" }, profiles: []
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  const v = await message(chrome, "getState");
+  assert.equal(v.state.services.chatgpt.activeId, ids.C, "the browser stays put");
+  assert.match(v.bridge.followNotes.chatgpt, /No browser session saved for dev.tester@example.org in the workspace Codex is on/);
+  // The saved workspace: followed.
+  port._emit({ type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.D.email, workspace: PEOPLE.D.ws }, profiles: [] });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal((await message(chrome, "getState")).state.services.chatgpt.activeId, ids.D);
+});
+
 test("a First Chair error about one service shows on that tab only", async () => {
   const port = chrome._port();
   port._emit({ type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.D.email }, profiles: [] });

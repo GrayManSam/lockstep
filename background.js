@@ -200,10 +200,17 @@ async function addingNow() {
 }
 
 // slot() takes a service id; this takes the slot itself.
-function findByIdentity(box, email, orgUuid) {
+/**
+ * The saved account for an email (and org or workspace). With strict, a workspace
+ * that every saved account of that email rules out means no saved account: Codex
+ * on hello@'s Personal workspace isn't the browser's hello@ County login.
+ */
+function findByIdentity(box, email, orgUuid, { strict = false } = {}) {
   const byEmail = box.accounts.filter((a) => sameEmail(a.email, email));
-  if (byEmail.length <= 1) return byEmail[0] || null;
-  return byEmail.find((a) => orgUuid && a.orgUuid === orgUuid) || byEmail[0];
+  const exact = orgUuid ? byEmail.find((a) => a.orgUuid === orgUuid) : null;
+  if (exact) return exact;
+  if (strict && orgUuid) return byEmail.find((a) => !a.orgUuid) || null;
+  return byEmail[0] || null;
 }
 
 function initials(account) {
@@ -315,7 +322,10 @@ async function updateBadge(stateArg, idArg) {
   const cli = await cliActive(id);
   const loggedIn = await isLoggedIn(svc);
   const behind =
-    followsCli(state, id) && cli?.email && !(loggedIn && sameLogin(active, cli)) ? cli : null;
+    followsCli(state, id) && cli?.email &&
+    !(loggedIn && (id === "claude" ? sameEmail(active?.email, cli.email) : sameLogin(active, cli)))
+      ? cli
+      : null;
 
   let text = active ? initials(active) : "";
   let color = active?.color || "#6b6966";
@@ -979,9 +989,13 @@ async function followCliOnce(id, force) {
   }
 
   const box = slot(state, id);
-  const target = findByIdentity(box, cli.email, cli.orgUuid);
+  // Codex names its ChatGPT workspace; Claude's org from cswap stays a hint, as before.
+  const target = findByIdentity(box, cli.email, cli.orgUuid, { strict: id !== "claude" });
   if (!target) {
-    const why = `No browser session saved for ${cli.email}. Use Add account to log in to it.`;
+    const where = id !== "claude" && cli.orgUuid && box.accounts.some((a) => sameEmail(a.email, cli.email))
+      ? ` in the workspace ${svc.cliName} is on`
+      : "";
+    const why = `No browser session saved for ${cli.email}${where}. Use Add account to log in to it there.`;
     await setFollowNote(id, why);
     if (force) throw new Error(why);
     return null;

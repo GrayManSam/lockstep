@@ -18,18 +18,24 @@ Host -> extension
   {"type": "hello", "version": "...", "cswapFound": true, "firstchairFound": true}
   {"type": "active", "number": 5, "email": "...", "orgUuid": "...", "orgName": "..."}
   {"type": "accounts", "accounts": [{number, email, orgUuid, orgName, disabled}]}
-  {"type": "error", "message": "..."}
+  {"type": "error", "message": "...", "service": "chatgpt"|"grok" (when it's about one)}
   {"type": "cli", "service": "chatgpt"|"grok", "found": true,
-   "active": {"email": "..."} | null,
-   "profiles": [{"profile": "personal", "email": "..."|null,
-                 "usedPercent": 38|null, "status": "ready"|null}]}
+   "active": {"email": "...", "workspace": "..."} | null,
+   "profiles": [{"profile": "personal", "email": "..."|null, "workspace": "..."|null,
+                 "usedPercent": 38|null, "status": "ready"|null}],
+   "reverted": {...} | null, "repaired": {"email", "target", "at"} | null}
       Sent for each service after hello (and after the cswap messages), then
       again whenever it changes. "found" is true when firstchair or the
       service's default CLI home exists. "active" is the default CLI sign-in
       ($CODEX_HOME or ~/.codex for chatgpt, $GROK_HOME or ~/.grok for grok).
-      "reverted" is {"email", "target", "profile"} when that sign-in has gone
-      back to the one `firstchair auth use` replaced (a session that was still
-      running wrote its old login back), else null.
+      "workspace" is a Codex sign-in's ChatGPT workspace (tokens.account_id,
+      what chatgpt.com's _account cookie names); one email can be in several.
+      "reverted" is {"email", "target", "profile", "repairable"} when that
+      sign-in has gone back to the one `firstchair auth use` replaced (a
+      session that was still running wrote its old login back), else null.
+      repairable: First Chair recorded that session and it still runs; the
+      bridge then switches back itself (once; a second write-back within five
+      minutes is held for the user) and reports it as "repaired" (at: seconds).
       firstchair list and usage run at most once a minute, never with --refresh;
       auth sync only when a default sign-in changes, auth current only while one
       looks reverted (and then once a minute).
@@ -44,11 +50,14 @@ Extension -> host
       -> {"type": "result", "reqId": n, "cmd": "cli", "ok": true,
           "service": ..., "active": ..., "profiles": [...]}
          (an unknown service gives ok: false)
-  {"cmd": "use", "service": "chatgpt"|"grok", "email": "...", "reqId": n}
-      Makes the First Chair profile with that email the CLI's default sign-in
-      (`firstchair auth use <provider> <profile>`), as `switch` does with cswap.
+  {"cmd": "use", "service": "chatgpt"|"grok", "email": "...",
+   "workspace": "..." (optional), "profile": "..." (optional), "reqId": n}
+      Makes the First Chair profile with that email (and workspace, or that
+      name) the CLI's default sign-in (`firstchair auth use <provider>
+      <profile>`), as `switch` does with cswap.
       -> {"type": "result", "reqId": n, "cmd": "use", "ok": true,
-          "profile": "...", "already": bool}, then a fresh "cli" message.
+          "profile": "...", "already": bool, "stale": n}, then a fresh "cli"
+         message. stale: sessions still on the old sign-in until restarted.
 
 Environment: CSWAP_BIN (path to cswap), FIRSTCHAIR_BIN (path to firstchair),
 CODEX_HOME, GROK_HOME, XDG_STATE_HOME, CAS_POLL_SECONDS (default 2.5).
@@ -402,8 +411,12 @@ def same_login(email: str | None, workspace: str | None, other_email: Any, other
     return not (workspace and other_workspace) or workspace == other_workspace
 
 
-# Long runs of token-like characters, scrubbed from First Chair's error output.
-SECRETISH = re.compile(r"[A-Za-z0-9_\-.+/=]{32,}")
+# Token-like text scrubbed from First Chair's error output: JWTs, and long
+# unbroken runs with no path or word separators (paths and names stay readable).
+SECRETISH = re.compile(
+    r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"
+    r"|(?<![A-Za-z0-9_/.-])[A-Za-z0-9_+=]{40,}(?![A-Za-z0-9_/.-])"
+)
 
 
 def scrub(text: str, limit: int = 300) -> str:
@@ -689,6 +702,7 @@ class Bridge:
                 self._held.pop(provider, None)
                 self._repaired.pop(provider, None)
                 self._stale_cache.pop(provider, None)
+                self._repair_tried.pop(provider, None)
                 snapshot = self.cli_snapshot(service)
                 matches = [p for p in snapshot["profiles"]
                            if same_login(email, workspace, p["email"], p.get("workspace"))]
@@ -697,13 +711,16 @@ class Bridge:
                 exact = [p for p in matches if workspace and p.get("workspace") == workspace]
                 chosen = exact or matches
                 names = [p["profile"] for p in chosen]
-                # Judge "already there" by the chosen profile's workspace when it names one.
-                target_workspace = (chosen[0].get("workspace") if chosen else None) or workspace
+                # "Already there" by email, and by workspace only when the request
+                # pinned one (a workspace, or a profile that names one).
+                pinned = workspace or ((chosen[0].get("workspace") if chosen else None) if wanted else None)
                 active = snapshot["active"] or {}
-                here = same_login(email, target_workspace, active.get("email"), active.get("workspace"))
-                # Already there, unless it's a login a stale session wrote back: then the
-                # record must name it, or the bridge would "repair" the user's own choice.
-                if here and not went_back(active.get("email"), last_use(provider)):
+                here = same_login(email, pinned, active.get("email"), active.get("workspace"))
+                # Already there, unless a stale session wrote it back and a profile can
+                # take it: then switch, so First Chair's record names the user's choice
+                # and the bridge doesn't "repair" it away.
+                written_back = snapshot["reverted"] is not None
+                if here and not (written_back and names):
                     send({**reply, "ok": True, "profile": None, "already": True})
                     return
                 if not names:
@@ -718,9 +735,10 @@ class Bridge:
                         if isinstance(result.get(key), list):
                             left.update(p for p in result[key] if isinstance(p, int))
                 send({**reply, "ok": True, "profile": names[0], "already": here, "stale": len(left)})
-                self.publish_cli()
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
             send({**reply, "ok": False, "error": scrub(str(exc))})
+            return
+        self.publish_cli()
 
     def status(self) -> dict[str, Any] | None:
         if not self.cswap:
@@ -769,7 +787,9 @@ class Bridge:
                 return
             try:
                 self.refresh_firstchair()
-                send({**reply, "ok": True, **self.cli_snapshot(service)})
+                with self._cli_lock:
+                    snapshot = self.cli_snapshot(service)
+                send({**reply, "ok": True, **snapshot})
             except Exception as exc:  # noqa: BLE001
                 send({**reply, "ok": False, "error": f"cli check failed: {type(exc).__name__}"})
             return

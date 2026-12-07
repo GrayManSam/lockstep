@@ -739,6 +739,30 @@ class CliProcessTest(unittest.TestCase):
                    "workspace": "../etc", "profile": "hello-county", "reqId": 5})
         self.assertEqual(self.recv_until(lambda m: m.get("reqId") == 5)["profile"], "hello-county")
 
+    def test_a_click_without_a_workspace_leaves_codex_where_it_is(self) -> None:
+        accounts = Path(self.env["XDG_STATE_HOME"]) / "firstchair/accounts/codex"
+        write_codex(accounts / "bo-one", {"email": "bo.sample@example.org"}, workspace="w1")
+        write_codex(accounts / "bo-two", {"email": "bo.sample@example.org"}, workspace="w2")
+        write_codex(self.codex, {"email": "bo.sample@example.org"}, workspace="w2")
+        self.start()
+        self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "grok")
+        self.send({"cmd": "use", "service": "chatgpt", "email": "bo.sample@example.org", "reqId": 1})
+        self.assertTrue(self.recv_until(lambda m: m.get("reqId") == 1)["already"])
+        self.assertNotIn("auth use", " ".join(self.log.read_text().splitlines()))
+
+    def test_picking_the_current_account_without_a_profile_is_already_there(self) -> None:
+        record = Path(self.env["XDG_STATE_HOME"]) / "firstchair/accounts/codex/.last-use.json"
+        # A month-old switch from Ada; Ada later signed in with codex login, no profile.
+        record.write_text(json.dumps({"at": time.time() - 30 * 86400, "profile": "personal",
+                                      "email": "bo.sample@example.org",
+                                      "previous": {"profile": None, "email": "ada.tester@example.com"},
+                                      "stale": []}))
+        self.start()
+        self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "grok")
+        self.send({"cmd": "use", "service": "chatgpt", "email": "ada.tester@example.com", "reqId": 1})
+        answer = self.recv_until(lambda m: m.get("reqId") == 1)
+        self.assertEqual((answer["ok"], answer["already"]), (True, True))
+
     def test_revert_rules(self) -> None:
         record = {"at": 1000.0, "profile": "b", "email": "bo@example.org", "previousEmail": "ada@example.com"}
         recorded = {**record, "stale": 1}
@@ -768,9 +792,15 @@ class CliProcessTest(unittest.TestCase):
             self.assertEqual(len(runs), 2)
 
     def test_scrub_keeps_token_like_text_out(self) -> None:
-        text = "boom: refresh_token=" + "A" * 60 + " in /home/x"
-        self.assertNotIn("A" * 32, cswap_bridge.scrub(text))
+        text = "boom: refresh_token=" + "Ab9" * 20 + " in /home/x"
+        self.assertNotIn("Ab9" * 10, cswap_bridge.scrub(text))
         self.assertIn("boom", cswap_bridge.scrub(text))
+        jwt = "eyJhbGciOiJub25lIn0.eyJlbWFpbCI6ImFAYi5jIn0.c2ln"
+        self.assertNotIn("eyJ", cswap_bridge.scrub(f"bad token {jwt} here"))
+        # Paths and long names stay readable.
+        for keep in ("Permission denied: '/home/someone/.local/state/firstchair/accounts/codex/personal/auth.json'",
+                     "profile hello-county-workspace-personal-2026-backup not found"):
+            self.assertEqual(cswap_bridge.scrub(keep), keep)
 
     def test_an_old_switch_is_not_a_revert(self) -> None:
         record = {"at": 1000.0, "profile": "b", "email": "bo@example.org", "previousEmail": "ada@example.com"}
