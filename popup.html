@@ -1,33 +1,57 @@
 <!doctype html>
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Claude Multi-Account</title>
+    <title>Lockstep</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
     <header>
-      <h1 data-i18n="appTitle"></h1>
-      <button id="open-claude" class="ghost" data-i18n-title="openClaude">↗</button>
+      <h1>Claude accounts</h1>
+      <div class="head-actions">
+        <button id="open-claude" class="ghost icon" title="Open claude.ai">↗</button>
+        <button id="manage" class="ghost icon" title="Manage accounts and settings">⚙</button>
+      </div>
     </header>
 
-    <div id="status" class="status" hidden></div>
+    <div id="sync" class="sync" hidden></div>
+    <div id="status" class="status" hidden role="status"></div>
+
+    <form id="unlock-form" class="panel" hidden>
+      <label for="unlock-pass">Locked. Enter your passphrase:</label>
+      <div class="row">
+        <input id="unlock-pass" type="password" autocomplete="current-password" required />
+        <button class="primary" type="submit">Unlock</button>
+      </div>
+    </form>
+
+    <form id="save-form" class="panel" hidden>
+      <label for="save-label" id="save-title">Save the current session as:</label>
+      <div class="row">
+        <input id="save-label" type="text" maxlength="60" placeholder="Name (blank = from claude.ai)" />
+        <button class="primary" type="submit">Save</button>
+      </div>
+    </form>
+
+    <input id="filter" class="filter" type="search" placeholder="Filter accounts" hidden />
 
     <ul id="list" class="list"></ul>
 
     <p id="empty" class="empty" hidden>
-      <b data-i18n="emptyTitle"></b><br />
-      <span data-i18n="emptyHint"></span>
+      <b>No account saved yet.</b><br />
+      Log in to claude.ai, then click “Save current session”.
     </p>
 
+    <ul id="cswap-only" class="list cswap-only" hidden></ul>
+
     <footer>
-      <button id="add" class="primary" data-i18n="btnAdd"></button>
+      <button id="show-save" class="primary">＋ Save current session as…</button>
       <div class="row">
-        <button id="refresh" class="ghost small" data-i18n="btnRefresh"></button>
-        <button id="fresh" class="ghost small" data-i18n="btnFresh"></button>
+        <button id="refresh" class="ghost small" title="Re-capture the active account's cookies">↻ Update current</button>
+        <button id="add-account" class="ghost small" title="Keep this account, log in to another">⇥ Add account</button>
       </div>
     </footer>
 
-    <script src="popup.js"></script>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

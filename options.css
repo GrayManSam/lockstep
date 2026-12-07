@@ -1,0 +1,123 @@
+:root {
+  --bg: #1f1e1d;
+  --panel: #262523;
+  --text: #f0eee6;
+  --muted: #a3a09a;
+  --accent: #d97757;
+  --border: #3a3835;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+}
+
+main { max-width: 820px; margin: 0 auto; padding: 24px 20px 60px; }
+h1 { font-size: 20px; margin: 0 0 12px; }
+h2 { font-size: 15px; margin: 0 0 8px; }
+
+section {
+  margin: 16px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.help {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #5d4c22;
+  background: #2e2818;
+  color: #f0d79a;
+}
+
+.hint { color: var(--muted); font-size: 12.5px; margin: 0 0 10px; }
+code { font-size: 12px; background: #34322f; padding: 1px 4px; border-radius: 4px; }
+
+.status {
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #3a2a24;
+  border: 1px solid #5c3a2c;
+  color: #f3c9b6;
+}
+.status.ok { background: #1f2f26; border-color: #2f5140; color: #b6e6cb; }
+
+form, .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 8px; }
+form.inline { margin: 0; }
+
+input[type="text"], input[type="password"], textarea {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  min-width: 0;
+}
+input:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 12.5px; }
+
+input[type="color"] {
+  width: 28px; height: 28px; padding: 0; border: none; background: none; cursor: pointer;
+}
+
+button {
+  font: inherit;
+  font-size: 13px;
+  border-radius: 8px;
+  cursor: pointer;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+}
+.primary { background: var(--accent); color: #1f1e1d; font-weight: 600; }
+.ghost { background: transparent; border-color: var(--border); color: var(--text); }
+.ghost:hover { border-color: #5a5753; }
+.danger { color: #f0a8b8; }
+
+.check { display: block; margin: 4px 0; }
+.field { display: block; margin: 8px 0; color: var(--muted); font-size: 12.5px; }
+.field input, .field textarea { display: block; margin-top: 4px; width: 100%; color: var(--text); }
+#s-cicExtensionId { font-family: ui-monospace, monospace; max-width: 340px; }
+
+.accounts { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+
+.acct {
+  display: grid;
+  grid-template-columns: 18px 28px 26px 1fr 1.3fr auto;
+  grid-template-areas:
+    "grip color avatar label email del"
+    ".    .     .      meta  meta  .";
+  gap: 4px 8px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+}
+.acct.dragging { opacity: 0.4; }
+.acct .grip { grid-area: grip; cursor: grab; color: var(--muted); user-select: none; }
+.acct input[type="color"] { grid-area: color; }
+.acct .avatar {
+  grid-area: avatar;
+  width: 26px; height: 26px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 11px; font-weight: 700; color: #1f1e1d;
+}
+.acct input:nth-of-type(2) { grid-area: label; }
+.acct input:nth-of-type(3) { grid-area: email; }
+.acct .meta { grid-area: meta; color: var(--muted); font-size: 12px; }
+.acct button { grid-area: del; }
+
+/* The hidden attribute must win over display: flex/grid set above. */
+[hidden] { display: none !important; }

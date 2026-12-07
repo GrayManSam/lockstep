@@ -1,72 +1,74 @@
-/* Popup: renders the account list and dispatches actions to the service worker. */
+/* Popup: account list, switching, saving, unlock, cswap sync line. */
 
-const t = (key, ...subs) => chrome.i18n.getMessage(key, subs.map(String)) || key;
+import { cswapNumberFor, initials, sameEmail, send, syncLine } from "./lib/ui.js";
 
 const $ = (id) => document.getElementById(id);
 const listEl = $("list");
-const emptyEl = $("empty");
 const statusEl = $("status");
 
+let view = null;
 let busy = false;
 
-/** Fills the static HTML from _locales/. */
-function localizeDom() {
-  document.documentElement.lang = chrome.i18n.getUILanguage();
-  for (const el of document.querySelectorAll("[data-i18n]")) {
-    el.textContent = t(el.dataset.i18n);
-  }
-  for (const el of document.querySelectorAll("[data-i18n-title]")) {
-    el.title = t(el.dataset.i18nTitle);
-  }
-}
-
-function send(type, payload = {}) {
-  return new Promise((resolve, reject) => {
-    chrome.runtime.sendMessage({ type, ...payload }, (res) => {
-      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
-      if (!res?.ok) return reject(new Error(res?.error || t("errUnknown")));
-      resolve(res.data);
-    });
-  });
-}
-
 function notify(message, ok = false) {
-  statusEl.textContent = message;
+  statusEl.textContent = message || "";
   statusEl.classList.toggle("ok", ok);
   statusEl.hidden = !message;
 }
 
-function initials(account) {
-  const source = account.name || account.label || account.email || "?";
-  return source
-    .split(/[\s@._-]+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0].toUpperCase())
-    .join("");
+function tag(text, cls) {
+  const el = document.createElement("span");
+  el.className = `badge ${cls || ""}`;
+  el.textContent = text;
+  return el;
 }
 
 function subtitle(account) {
   const bits = [];
   if (account.email && account.email !== account.label) bits.push(account.email);
-  if (account.org && account.org !== account.name) bits.push(account.org);
-  if (!bits.length && account.savedAt) {
-    const date = new Date(account.savedAt).toLocaleDateString(chrome.i18n.getUILanguage());
-    bits.push(t("savedOn", date));
+  // claude.ai names personal organizations "<email>'s Organization": that adds nothing.
+  const defaultOrg = account.email && account.org === `${account.email}'s Organization`;
+  if (account.org && !defaultOrg && account.org !== account.name && account.org !== account.email) {
+    bits.push(account.org);
   }
+  if (!bits.length && account.savedAt) bits.push(`saved ${new Date(account.savedAt).toLocaleDateString()}`);
   return bits.join(" · ");
 }
 
-function render(state) {
+function render(v) {
+  view = v;
+  const { state, bridge } = v;
+  const locked = state.lockEnabled && !v.unlocked;
+  const filter = $("filter").value.trim().toLowerCase();
+
+  const sync = syncLine(v);
+  $("sync").hidden = !sync;
+  if (sync) {
+    $("sync").textContent = sync.text;
+    $("sync").className = `sync ${sync.level}`;
+  }
+
+  $("unlock-form").hidden = !locked;
+  $("filter").hidden = state.accounts.length < 6;
+
+  // A login that no profile matches: offer to save it (end of the Add-account flow).
+  const offerSave = !locked && v.loggedIn && (v.liveUnsaved || v.adding);
+  if (offerSave) {
+    $("save-form").hidden = false;
+    $("save-title").textContent = "New login detected. Save this session as:";
+  }
+
   listEl.replaceChildren();
-  emptyEl.hidden = state.accounts.length > 0;
+  $("empty").hidden = state.accounts.length > 0;
+  const cswapEmails = (bridge?.accounts || []).map((c) => c.email);
 
   for (const account of state.accounts) {
-    const isActive = account.id === state.activeId;
+    const hay = `${account.label} ${account.email || ""} ${account.org || ""}`.toLowerCase();
+    if (filter && !hay.includes(filter)) continue;
+    const isActive = account.id === state.activeId && v.loggedIn;
 
     const li = document.createElement("li");
     li.className = `item${isActive ? " active" : ""}`;
-    li.title = isActive ? t("titleActive") : t("titleSwitch", account.label);
+    li.title = isActive ? "Active account" : `Switch to ${account.label}`;
 
     const avatar = document.createElement("div");
     avatar.className = "avatar";
@@ -77,109 +79,120 @@ function render(state) {
     info.className = "info";
     const name = document.createElement("div");
     name.className = "name";
-    name.textContent = account.name || account.label;
+    name.textContent = account.label;
+    const num = cswapNumberFor(account, bridge);
+    if (num != null) name.append(" ", tag(`#${num}`, "num"));
     const sub = document.createElement("div");
     sub.className = "sub";
     sub.textContent = subtitle(account);
     info.append(name, sub);
-
-    const actions = document.createElement("div");
-    actions.className = "actions";
-
-    const renameBtn = document.createElement("button");
-    renameBtn.className = "icon-btn";
-    renameBtn.textContent = "✎";
-    renameBtn.title = t("titleRename");
-    renameBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      const label = prompt(t("promptRename"), account.label);
-      if (label?.trim()) await run(() => send("rename", { id: account.id, label: label.trim() }));
-    });
-
-    const removeBtn = document.createElement("button");
-    removeBtn.className = "icon-btn";
-    removeBtn.textContent = "🗑";
-    removeBtn.title = t("titleRemove");
-    removeBtn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      if (confirm(t("confirmRemove", account.label))) {
-        await run(() => send("remove", { id: account.id }));
-      }
-    });
-
-    actions.append(renameBtn, removeBtn);
     li.append(avatar, info);
 
-    if (isActive) {
-      const badge = document.createElement("span");
-      badge.className = "badge";
-      badge.textContent = t("badgeActive");
-      li.append(badge);
-    } else {
-      li.addEventListener("click", () =>
-        run(async () => {
-          const next = await send("switchTo", { id: account.id });
-          notify(t("okSwitched", account.label), true);
-          return next;
-        })
-      );
+    if (account.needsRelogin) li.append(tag("needs re-login", "warn"));
+    else if (bridge?.connected && cswapEmails.length && !cswapEmails.some((e) => sameEmail(e, account.email))) {
+      li.append(tag("not in cswap", "muted"));
     }
+    if (isActive) li.append(tag("Active"));
+    else li.addEventListener("click", () => doSwitch(account));
 
-    li.append(actions);
     listEl.append(li);
   }
+
+  // cswap accounts with no browser profile.
+  const missing = (bridge?.connected ? bridge.accounts || [] : []).filter(
+    (c) => c.email && !state.accounts.some((a) => sameEmail(a.email, c.email))
+  );
+  const missingEl = $("cswap-only");
+  missingEl.replaceChildren();
+  missingEl.hidden = !missing.length;
+  for (const c of missing) {
+    const li = document.createElement("li");
+    li.className = "item ghosted";
+    li.title = "Log in to this account in the browser and save it";
+    const info = document.createElement("div");
+    info.className = "info";
+    const name = document.createElement("div");
+    name.className = "name";
+    name.textContent = `cswap #${c.number}: ${c.email}`;
+    const sub = document.createElement("div");
+    sub.className = "sub";
+    sub.textContent = "No browser session yet. Click to add it.";
+    info.append(name, sub);
+    li.append(info);
+    li.addEventListener("click", () => run(() => send("addAccount")));
+    missingEl.append(li);
+  }
+
+  $("refresh").disabled = locked || !state.activeId || !v.loggedIn;
+  $("show-save").disabled = locked || !v.loggedIn;
+  if (v.note) notify(v.note, true);
 }
 
-/** Wraps an action: double-click lock, re-render, error reporting. */
-async function run(action) {
+/** Wraps an action: busy lock, re-render, error reporting. */
+async function run(action, { closeAfter = false } = {}) {
   if (busy) return;
   busy = true;
-  document.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  document.body.classList.add("busy");
   try {
-    const state = await action();
-    if (state?.accounts) render(state);
-    else await load();
+    const next = await action();
+    if (next?.state) render(next);
+    if (closeAfter) setTimeout(() => window.close(), 900);
   } catch (err) {
     notify(err.message);
+    if (err.locked) $("unlock-form").hidden = false;
   } finally {
     busy = false;
-    document.querySelectorAll("button").forEach((b) => (b.disabled = false));
+    document.body.classList.remove("busy");
   }
 }
 
-async function load() {
-  const { state, loggedIn } = await send("getState");
-  render(state);
-  if (!loggedIn && state.accounts.length) notify(t("warnNoSession"));
-  return state;
+function doSwitch(account) {
+  notify(`Switching to ${account.label}…`, true);
+  run(() => send("switchTo", { id: account.id }), { closeAfter: true });
 }
 
-localizeDom();
+$("unlock-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const passphrase = $("unlock-pass").value;
+  $("unlock-pass").value = "";
+  run(() => send("unlock", { passphrase }));
+});
 
-$("add").addEventListener("click", () =>
+$("show-save").addEventListener("click", () => {
+  $("save-form").hidden = false;
+  $("save-label").focus();
+});
+
+$("save-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const label = $("save-label").value.trim();
   run(async () => {
-    const state = await send("addCurrent");
-    notify(t("okSaved"), true);
-    return state;
-  })
-);
+    const next = await send("addCurrent", { label });
+    $("save-form").hidden = true;
+    $("save-label").value = "";
+    return next;
+  });
+});
 
-$("refresh").addEventListener("click", () =>
-  run(async () => {
-    const state = await send("refreshActive");
-    notify(t("okRefreshed"), true);
-    return state;
-  })
-);
-
-$("fresh").addEventListener("click", () =>
-  run(async () => {
-    const state = await send("freshSession");
-    notify(t("okFresh"), true);
-    return state;
-  })
-);
-
+$("refresh").addEventListener("click", () => run(() => send("refreshActive")));
+$("add-account").addEventListener("click", () => run(() => send("addAccount")));
+$("manage").addEventListener("click", () => chrome.runtime.openOptionsPage());
 $("open-claude").addEventListener("click", () => send("openClaude").then(() => window.close()));
+$("filter").addEventListener("input", () => view && render({ ...view, note: null }));
 
-load().catch((err) => notify(err.message));
+send("getState")
+  .then((v) => {
+    render(v);
+    if (v.adding && !v.loggedIn) {
+      notify("Waiting for you to log in on the claude.ai tab. Open this popup again after logging in.", true);
+    } else if (!v.loggedIn) {
+      notify(
+        v.state.accounts.length
+          ? "claude.ai is logged out in this browser. Click an account to restore it."
+          : "claude.ai is logged out in this browser. Log in on claude.ai, then save the session here."
+      );
+    }
+    // Ask cswap for its account list in the background, then redraw.
+    if (v.bridge?.connected) send("refreshCswap").then((nv) => render({ ...nv, note: null })).catch(() => {});
+  })
+  .catch((err) => notify(err.message));

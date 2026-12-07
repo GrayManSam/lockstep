@@ -10,3 +10,6 @@ node_modules/
 *.zip
 .DS_Store
 __pycache__/
+
+# Extension signing keys (the manifest only carries the public key)
+*.pem

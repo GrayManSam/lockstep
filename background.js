@@ -1,301 +1,801 @@
 /**
- * Claude Switch Account — service worker.
+ * Lockstep: service worker.
  *
- * How it works: claude.ai authentication lives in cookies (sessionKey chief
- * among them). We snapshot every cookie for the domain into a profile stored in
- * chrome.storage.local; switching means clearing the current jar and restoring
- * the target profile's cookies.
+ * Based on Smeagolworms4/claude-switch-account (MIT, see LICENSE). claude.ai
+ * keeps you signed in with cookies (sessionKey chief among them). A profile is
+ * a snapshot of those cookies; switching clears the jar, restores the target
+ * profile, and reloads claude.ai tabs. Nothing is sent anywhere: the only
+ * requests the extension makes are to claude.ai itself (to label a profile with
+ * its name and email) and to the local cswap bridge over native messaging.
  */
 
-const t = (key, ...subs) => chrome.i18n.getMessage(key, subs.map(String)) || key;
+import {
+  clearCookies,
+  isLoggedIn,
+  liveSessionCookie,
+  liveSessionHash,
+  logCookieNames,
+  ORG_COOKIE,
+  orgUuidOf,
+  readCookies,
+  sessionHashOf,
+  writeCookies
+} from "./lib/cookies.js";
+import {
+  checkPassphrase,
+  decryptJson,
+  deriveKeyBytes,
+  encryptJson,
+  fromB64,
+  importAesKey,
+  PBKDF2_ITERATIONS,
+  randomBytes,
+  toB64
+} from "./lib/crypto.js";
+import {
+  clearSessionKey,
+  COLORS,
+  DEFAULT_SETTINGS,
+  getState,
+  isUnlocked,
+  LockedError,
+  publicState,
+  readProfileCookies,
+  saveSessionKey,
+  setState,
+  writeProfileCookies
+} from "./lib/storage.js";
+import {
+  bridgeConnected,
+  bridgeStatus,
+  connectBridge,
+  disconnectBridge,
+  patchBridgeStatus,
+  postBridge,
+  requestBridge,
+  setBridgeHandler,
+  settleRequest
+} from "./lib/bridge.js";
 
-const COOKIE_DOMAINS = ["claude.ai", "anthropic.com"];
-const STORAGE_KEY = "cmc_state";
+const CHECK_KEY = "cas_check"; // { id, until }: watch for a /login redirect after a switch
+const GUARD_KEY = "cas_guard"; // { email, until }: a cswap switch we asked for ourselves
+const ADDING_KEY = "cas_adding"; // true while the Add-account flow waits for a login
+// Both strings predate the Lockstep name; changing them would break existing locks and backups.
+const VERIFIER = "claude-account-switcher";
+const BACKUP_FORMAT = "claude-account-switcher-backup";
 
-const DEFAULT_STATE = { accounts: [], activeId: null };
+/* ------------------------------------------------------------ serialize --- */
 
-const COLORS = [
-  "#d97757", "#6a9fb5", "#8a7bbd", "#5fa87c",
-  "#c9a227", "#c2687f", "#4f8fc0", "#a2795d"
-];
-
-/* ---------------------------------------------------------------- state --- */
-
-async function getState() {
-  const raw = await chrome.storage.local.get(STORAGE_KEY);
-  return { ...DEFAULT_STATE, ...(raw[STORAGE_KEY] || {}) };
+// One action at a time, so a double click or a bridge event can't interleave
+// with a switch that is halfway through swapping cookies.
+let queue = Promise.resolve();
+function exclusive(fn) {
+  const run = queue.then(() => fn());
+  queue = run.catch(() => {});
+  return run;
 }
 
-async function setState(state) {
-  await chrome.storage.local.set({ [STORAGE_KEY]: state });
-  return state;
-}
+/* ------------------------------------------------------------- identity --- */
 
-/* -------------------------------------------------------------- cookies --- */
-
-async function readCookies() {
-  const jars = await Promise.all(
-    COOKIE_DOMAINS.map((domain) => chrome.cookies.getAll({ domain }))
-  );
-  const seen = new Set();
-  const cookies = [];
-  for (const cookie of jars.flat()) {
-    const key = `${cookie.domain}|${cookie.path}|${cookie.name}|${cookie.storeId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    cookies.push(cookie);
-  }
-  return cookies;
-}
-
-function cookieUrl(cookie) {
-  const host = cookie.domain.startsWith(".") ? cookie.domain.slice(1) : cookie.domain;
-  return `${cookie.secure ? "https" : "http"}://${host}${cookie.path}`;
-}
-
-async function clearCookies() {
-  const cookies = await readCookies();
-  await Promise.all(
-    cookies.map((cookie) =>
-      chrome.cookies
-        .remove({
-          url: cookieUrl(cookie),
-          name: cookie.name,
-          storeId: cookie.storeId,
-          ...(cookie.partitionKey ? { partitionKey: cookie.partitionKey } : {})
-        })
-        .catch(() => {})
-    )
-  );
-}
-
-async function writeCookies(cookies) {
-  for (const cookie of cookies) {
-    const details = {
-      url: cookieUrl(cookie),
-      name: cookie.name,
-      value: cookie.value,
-      path: cookie.path,
-      secure: cookie.secure,
-      httpOnly: cookie.httpOnly,
-      storeId: cookie.storeId
-    };
-
-    // A hostOnly cookie must not carry a domain field, otherwise Chrome turns
-    // it into a domain cookie and anchors it to the wrong scope.
-    if (!cookie.hostOnly) details.domain = cookie.domain;
-
-    // SameSite=None requires secure:true, or chrome.cookies.set rejects it.
-    if (cookie.sameSite && cookie.sameSite !== "unspecified") {
-      details.sameSite = cookie.sameSite;
-      if (cookie.sameSite === "no_restriction") details.secure = true;
-    }
-
-    if (!cookie.session && cookie.expirationDate) {
-      details.expirationDate = cookie.expirationDate;
-    }
-    if (cookie.partitionKey) details.partitionKey = cookie.partitionKey;
-
-    try {
-      await chrome.cookies.set(details);
-    } catch (err) {
-      console.warn("[CSA] skipped cookie:", cookie.name, err);
-    }
-  }
-}
-
-/* -------------------------------------------------------------- identity --- */
-
-/** Queries the claude.ai API with the current cookies to label the profile. */
+/** Asks claude.ai who the current cookies belong to (upstream's probe). */
 async function probeIdentity() {
+  // /api/auth/current_account (upstream's first choice) returned 404 on 2026-12-07.
   const endpoints = [
-    "https://claude.ai/api/auth/current_account",
     "https://claude.ai/api/bootstrap",
     "https://claude.ai/api/organizations"
   ];
-
   const found = { email: null, name: null, org: null };
-
   for (const url of endpoints) {
     try {
       const res = await fetch(url, { credentials: "include" });
       if (!res.ok) continue;
       const text = await res.text();
-
       found.email ||= text.match(/"email_address"\s*:\s*"([^"]+)"/)?.[1] || null;
-      found.name ||= text.match(/"full_name"\s*:\s*"([^"]+)"/)?.[1]
-        || text.match(/"display_name"\s*:\s*"([^"]+)"/)?.[1] || null;
-      // The organization name lives under "name" in /api/organizations.
+      found.name ||=
+        text.match(/"full_name"\s*:\s*"([^"]+)"/)?.[1] ||
+        text.match(/"display_name"\s*:\s*"([^"]+)"/)?.[1] ||
+        null;
       found.org ||= text.match(/"name"\s*:\s*"([^"]+)"/)?.[1] || null;
-
       if (found.email && found.name) break;
     } catch {
       /* endpoint unavailable, try the next one */
     }
   }
-
-  // Last resort: the e-mail local part doubles as a readable name.
   if (!found.name && found.email) found.name = found.email.split("@")[0];
   return found;
 }
 
-async function isLoggedIn() {
-  const cookies = await readCookies();
-  return cookies.some((c) => c.name === "sessionKey" && c.value);
+/* -------------------------------------------------------------- helpers --- */
+
+const sameEmail = (a, b) => Boolean(a && b) && a.toLowerCase() === b.toLowerCase();
+
+function findByIdentity(state, email, orgUuid) {
+  const byEmail = state.accounts.filter((a) => sameEmail(a.email, email));
+  if (byEmail.length <= 1) return byEmail[0] || null;
+  return byEmail.find((a) => orgUuid && a.orgUuid === orgUuid) || byEmail[0];
+}
+
+function initials(account) {
+  const source = account?.label || account?.name || account?.email || "?";
+  return source
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0].toUpperCase())
+    .join("");
+}
+
+async function liveOrgUuid() {
+  const [cookie] = await chrome.cookies.getAll({ domain: "claude.ai", name: ORG_COOKIE });
+  return cookie?.value || null;
+}
+
+/**
+ * Does the live browser session belong to this profile? sessionKey rotates, so
+ * a hash mismatch alone proves nothing; a different organization does.
+ */
+async function liveSessionBelongsTo(account) {
+  if (!account || !(await isLoggedIn())) return false;
+  if (account.sessionHash && account.sessionHash === (await liveSessionHash())) return true;
+  const org = await liveOrgUuid();
+  return !account.orgUuid || !org || account.orgUuid === org;
+}
+
+async function snapshotInto(state, account) {
+  const cookies = await readCookies(state.settings.exclude);
+  logCookieNames(`captured "${account.label}"`, cookies);
+  await writeProfileCookies(state, account, cookies);
+  account.sessionHash = await sessionHashOf(cookies);
+  account.orgUuid = orgUuidOf(cookies) || account.orgUuid || null;
+  account.savedAt = Date.now();
+  account.needsRelogin = false;
+}
+
+async function reloadClaudeTabs() {
+  const tabs = await chrome.tabs.query({ url: ["https://claude.ai/*", "https://*.claude.ai/*"] });
+  await Promise.all(tabs.map((tab) => chrome.tabs.reload(tab.id).catch(() => {})));
+  return tabs.length;
+}
+
+async function focusOrOpen(url) {
+  // Prefer the claude.ai tab the user is looking at.
+  const tabs = await chrome.tabs.query({ url: ["https://claude.ai/*"] });
+  const tab = tabs.find((t) => t.active && t.highlighted) || tabs.find((t) => t.active) || tabs[0];
+  if (tab) {
+    await chrome.tabs.update(tab.id, { active: true, url });
+    await chrome.windows.update(tab.windowId, { focused: true });
+    return tab.id;
+  }
+  return (await chrome.tabs.create({ url }))?.id ?? null;
+}
+
+/** Toggles Claude in Chrome off and on so it re-reads the claude.ai login. */
+async function restartClaudeInChrome(state) {
+  const id = state.settings.cicExtensionId;
+  const info = await chrome.management.get(id).catch(() => null);
+  if (!info) return "Claude in Chrome is not installed in this browser.";
+  if (!info.enabled) return "Claude in Chrome is disabled; left it off.";
+  await chrome.management.setEnabled(id, false);
+  await chrome.management.setEnabled(id, true);
+  return "Restarted Claude in Chrome.";
+}
+
+/* ---------------------------------------------------------------- badge --- */
+
+async function updateBadge(stateArg) {
+  const state = stateArg || (await getState());
+  const active = state.accounts.find((a) => a.id === state.activeId);
+  const locked = !(await isUnlocked(state));
+  const adding = (await chrome.storage.session.get(ADDING_KEY))[ADDING_KEY];
+
+  let text = active ? initials(active) : "";
+  let color = active?.color || "#6b6966";
+  if (adding && (await isLoggedIn())) {
+    text = "NEW";
+    color = "#5fa87c";
+  } else if (active?.needsRelogin) {
+    text = "!";
+    color = "#c2687f";
+  }
+
+  const title = [
+    "Lockstep",
+    active ? `Browser: ${active.label}${active.email ? ` (${active.email})` : ""}` : "No saved account active",
+    locked ? "Locked" : null,
+    active?.needsRelogin ? "Needs re-login" : null
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  await chrome.action.setBadgeText({ text });
+  await chrome.action.setBadgeBackgroundColor({ color });
+  if (chrome.action.setBadgeTextColor) {
+    await chrome.action.setBadgeTextColor({ color: "#1f1e1d" }).catch(() => {});
+  }
+  await chrome.action.setTitle({ title });
+}
+
+/* ------------------------------------------------------- active account --- */
+
+/**
+ * Works out which profile the browser is really on, even after a manual login,
+ * and records it. Returns { loggedIn, liveUnsaved }.
+ */
+async function detectActive(state) {
+  const live = await liveSessionCookie();
+  if (!live) return { loggedIn: false, liveUnsaved: false };
+
+  const hash = await liveSessionHash();
+  const org = await liveOrgUuid();
+  let match = state.accounts.find((a) => a.sessionHash && a.sessionHash === hash);
+  if (!match && org) {
+    const byOrg = state.accounts.filter((a) => a.orgUuid === org);
+    if (byOrg.length === 1) match = byOrg[0];
+  }
+
+  const active = state.accounts.find((a) => a.id === state.activeId);
+  let liveUnsaved = false;
+  if (match) {
+    if (match.id !== state.activeId) {
+      state.activeId = match.id;
+      await setState(state);
+    }
+  } else if (active && (await liveSessionBelongsTo(active))) {
+    // Same account, sessionKey has simply rotated since the last snapshot.
+  } else {
+    liveUnsaved = true;
+    if (state.activeId) {
+      state.activeId = null;
+      await setState(state);
+    }
+  }
+  return { loggedIn: true, liveUnsaved };
+}
+
+async function viewModel(extra = {}) {
+  const state = await getState();
+  const detected = await detectActive(state);
+  await updateBadge(state);
+  return {
+    state: publicState(state),
+    ...detected,
+    unlocked: await isUnlocked(state),
+    bridge: { ...(await bridgeStatus()), connected: bridgeConnected() },
+    adding: Boolean((await chrome.storage.session.get(ADDING_KEY))[ADDING_KEY]),
+    ...extra
+  };
 }
 
 /* -------------------------------------------------------------- actions --- */
 
-async function snapshotInto(account) {
-  account.cookies = await readCookies();
-  account.savedAt = Date.now();
-  return account;
-}
-
-/** Saves the currently active session as a new profile. */
+/** Saves the live session as a new profile (or refreshes the one with the same email). */
 async function addCurrentAccount(label) {
-  if (!(await isLoggedIn())) throw new Error(t("errNoSession"));
-
+  if (!(await isLoggedIn())) throw new Error("No claude.ai session in this browser. Log in first.");
   const state = await getState();
+  if (!(await isUnlocked(state))) throw new LockedError();
+
   const identity = await probeIdentity();
-  const cookies = await readCookies();
+  const org = await liveOrgUuid();
+  let account = identity.email ? findByIdentity(state, identity.email, org) : null;
+  if (account && account.orgUuid && org && account.orgUuid !== org) account = null;
 
-  const id = crypto.randomUUID();
-  const account = {
-    id,
-    label:
-      label
-      || identity.name
-      || identity.email
-      || t("defaultAccountName", state.accounts.length + 1),
-    name: identity.name,
-    email: identity.email,
-    org: identity.org,
-    color: COLORS[state.accounts.length % COLORS.length],
-    cookies,
-    savedAt: Date.now()
-  };
-
-  // Same e-mail already saved -> overwrite instead of duplicating.
-  const existing = account.email
-    ? state.accounts.find((a) => a.email && a.email === account.email)
-    : null;
-
-  if (existing) {
-    Object.assign(existing, {
-      cookies,
-      savedAt: account.savedAt,
-      name: identity.name || existing.name,
-      org: identity.org || existing.org
-    });
-    state.activeId = existing.id;
-  } else {
+  if (!account) {
+    account = {
+      id: crypto.randomUUID(),
+      label: label || identity.name || identity.email || `Account ${state.accounts.length + 1}`,
+      color: COLORS[state.accounts.length % COLORS.length],
+      createdAt: Date.now()
+    };
     state.accounts.push(account);
-    state.activeId = id;
+  } else if (label) {
+    account.label = label;
   }
+  account.name = identity.name || account.name || null;
+  account.email = identity.email || account.email || null;
+  account.org = identity.org || account.org || null;
+  await snapshotInto(state, account);
 
+  state.activeId = account.id;
   await setState(state);
-  return state;
+  await chrome.storage.session.remove(ADDING_KEY);
+  return viewModel({ note: `Saved "${account.label}".` });
 }
 
-/** Switches to a profile, re-saving the current session first. */
-async function switchTo(id) {
+/**
+ * The switch itself. source: "user" (popup/options), "shortcut", or "cswap"
+ * (bridge event). Only user/shortcut switches are mirrored to cswap.
+ */
+async function switchTo(id, source = "user") {
   const state = await getState();
   const target = state.accounts.find((a) => a.id === id);
-  if (!target) throw new Error(t("errNotFound"));
+  if (!target) throw new Error("That account no longer exists.");
 
-  // sessionKey rotates, so re-snapshot the active account before leaving it.
+  // Decrypt first: a wrong or missing key must fail before the jar is touched.
+  const targetCookies = await readProfileCookies(state, target);
+
+  // sessionKey rotates, so save the account we are leaving, but only if the
+  // live session really is that account (a manual login must not overwrite it).
   const current = state.accounts.find((a) => a.id === state.activeId);
-  if (current && current.id !== id && (await isLoggedIn())) {
-    await snapshotInto(current);
+  if (current && current.id !== id && (await liveSessionBelongsTo(current))) {
+    await snapshotInto(state, current);
   }
 
-  await clearCookies();
-  await writeCookies(target.cookies);
+  await clearCookies(state.settings.exclude);
+  const failed = await writeCookies(targetCookies, state.settings.exclude);
+  logCookieNames(`restored "${target.label}"`, targetCookies);
 
   state.activeId = id;
+  target.needsRelogin = !(await isLoggedIn());
   await setState(state);
+  await chrome.storage.session.remove(ADDING_KEY);
+  await chrome.storage.session.set({ [CHECK_KEY]: { id, until: Date.now() + 20_000 } });
+  await updateBadge(state);
   await reloadClaudeTabs();
-  return state;
+
+  const notes = [`Switched to ${target.label}.`];
+  if (failed.length) notes.push(`Could not restore: ${failed.join(", ")}.`);
+  if (target.needsRelogin) notes.push("Its session has expired: use Add account to log in again.");
+
+  if (state.settings.restartCic) {
+    try {
+      notes.push(await restartClaudeInChrome(state));
+    } catch (err) {
+      notes.push(`Claude in Chrome restart failed: ${err?.message || err}`);
+    }
+  }
+
+  if (source !== "cswap" && state.settings.reverseSync && target.email && bridgeConnected()) {
+    await chrome.storage.session.set({
+      [GUARD_KEY]: { email: target.email, until: Date.now() + 30_000 }
+    });
+    try {
+      const res = await requestBridge({ cmd: "switch", email: target.email });
+      notes.push(res.ok ? `cswap switched to ${target.email}.` : `cswap: ${res.error || "switch failed"}`);
+    } catch (err) {
+      notes.push(`cswap: ${err.message}`);
+    }
+  }
+  postBridge({ cmd: "browser", email: target.email || null });
+
+  return viewModel({ note: notes.join(" ") });
 }
 
-/** Clears the session without touching saved profiles (to add an account). */
-async function startFreshSession() {
+/** Add account: keep the current one safe, clear the jar, open the login page. */
+async function startAddAccount() {
   const state = await getState();
   const current = state.accounts.find((a) => a.id === state.activeId);
-  if (current && (await isLoggedIn())) await snapshotInto(current);
-
-  await clearCookies();
+  if (current && (await liveSessionBelongsTo(current))) {
+    if (!(await isUnlocked(state))) throw new LockedError();
+    await snapshotInto(state, current);
+  }
+  await clearCookies(state.settings.exclude);
   state.activeId = null;
   await setState(state);
-  await reloadClaudeTabs();
-  return state;
+  // The login page we are about to open is not an expired session.
+  await chrome.storage.session.remove(CHECK_KEY);
+  await chrome.storage.session.set({ [ADDING_KEY]: true });
+  await updateBadge(state);
+  // Every other claude.ai tab still shows the old, now signed-out account:
+  // reload them so none of them looks logged in while it isn't.
+  const loginTab = await focusOrOpen("https://claude.ai/login");
+  const others = await chrome.tabs.query({ url: ["https://claude.ai/*", "https://*.claude.ai/*"] });
+  await Promise.all(
+    others.filter((t) => t.id !== loginTab).map((t) => chrome.tabs.reload(t.id).catch(() => {}))
+  );
+  return viewModel({
+    note: "Log in to the new account in the claude.ai tab, then open this popup and save it."
+  });
 }
 
 async function refreshActive() {
   const state = await getState();
   const current = state.accounts.find((a) => a.id === state.activeId);
-  if (!current) throw new Error(t("errNoActive"));
-  if (!(await isLoggedIn())) throw new Error(t("errNothingToSave"));
-
-  await snapshotInto(current);
+  if (!current) throw new Error("No saved account is active.");
+  if (!(await isLoggedIn())) throw new Error("Nothing to save: claude.ai is logged out.");
+  if (!(await liveSessionBelongsTo(current))) {
+    throw new Error(`The browser is not on "${current.label}" right now.`);
+  }
+  await snapshotInto(state, current);
   const identity = await probeIdentity();
   if (identity.email) current.email = identity.email;
   if (identity.name) current.name = identity.name;
   if (identity.org) current.org = identity.org;
-  return setState(state);
+  await setState(state);
+  return viewModel({ note: `Updated "${current.label}".` });
 }
 
-async function renameAccount(id, label) {
+async function cycleNext() {
+  const state = await getState();
+  if (state.accounts.length < 2) return viewModel();
+  const index = state.accounts.findIndex((a) => a.id === state.activeId);
+  const next = state.accounts[(index + 1) % state.accounts.length];
+  return switchTo(next.id, "shortcut");
+}
+
+async function editAccount({ id, label, color, email }) {
   const state = await getState();
   const account = state.accounts.find((a) => a.id === id);
-  if (account) account.label = label;
-  return setState(state);
+  if (!account) throw new Error("That account no longer exists.");
+  if (typeof label === "string" && label.trim()) account.label = label.trim().slice(0, 60);
+  if (typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color)) account.color = color;
+  if (typeof email === "string") account.email = email.trim() || null;
+  await setState(state);
+  return viewModel();
+}
+
+async function reorder(ids) {
+  const state = await getState();
+  const byId = new Map(state.accounts.map((a) => [a.id, a]));
+  const ordered = ids.map((id) => byId.get(id)).filter(Boolean);
+  for (const a of state.accounts) if (!ordered.includes(a)) ordered.push(a);
+  state.accounts = ordered;
+  await setState(state);
+  return viewModel();
 }
 
 async function removeAccount(id) {
   const state = await getState();
   state.accounts = state.accounts.filter((a) => a.id !== id);
   if (state.activeId === id) state.activeId = null;
-  return setState(state);
+  await setState(state);
+  return viewModel();
 }
 
-async function reloadClaudeTabs() {
-  const tabs = await chrome.tabs.query({ url: ["https://claude.ai/*", "https://*.claude.ai/*"] });
-  await Promise.all(tabs.map((tab) => chrome.tabs.reload(tab.id).catch(() => {})));
+async function setSettings(patch) {
+  const state = await getState();
+  const s = { ...state.settings };
+  if (Array.isArray(patch.exclude)) {
+    s.exclude = patch.exclude.map((n) => String(n).trim()).filter(Boolean).slice(0, 50);
+  }
+  for (const key of ["bridgeEnabled", "followCswap", "restartCic", "reverseSync"]) {
+    if (typeof patch[key] === "boolean") s[key] = patch[key];
+  }
+  if (typeof patch.cicExtensionId === "string") {
+    const id = patch.cicExtensionId.trim();
+    if (!/^[a-p]{32}$/.test(id)) throw new Error("An extension ID is 32 letters a–p.");
+    s.cicExtensionId = id;
+  }
+  state.settings = s;
+  await setState(state);
+  if (s.bridgeEnabled) connectBridge();
+  else disconnectBridge();
+  return viewModel();
 }
 
-async function openClaude() {
-  const [tab] = await chrome.tabs.query({ url: ["https://claude.ai/*"] });
-  if (tab) {
-    await chrome.tabs.update(tab.id, { active: true });
-    await chrome.windows.update(tab.windowId, { focused: true });
-  } else {
-    await chrome.tabs.create({ url: "https://claude.ai/new" });
+/* ----------------------------------------------------------------- lock --- */
+
+async function keyFromPassphrase(lock, passphrase) {
+  const raw = await deriveKeyBytes(passphrase, fromB64(lock.salt), lock.iterations);
+  const key = await importAesKey(raw);
+  try {
+    if ((await decryptJson(key, lock.verifier)) !== VERIFIER) throw new Error();
+  } catch {
+    throw new Error("Wrong passphrase.");
+  }
+  return { raw, key };
+}
+
+async function newLock(passphrase) {
+  checkPassphrase(passphrase);
+  const salt = randomBytes(16);
+  const raw = await deriveKeyBytes(passphrase, salt, PBKDF2_ITERATIONS);
+  const key = await importAesKey(raw);
+  const lock = {
+    salt: toB64(salt),
+    iterations: PBKDF2_ITERATIONS,
+    verifier: await encryptJson(key, VERIFIER)
+  };
+  return { lock, raw, key };
+}
+
+/** Decrypts every profile with the current key, in memory only. */
+async function allPlainCookies(state) {
+  const out = new Map();
+  for (const a of state.accounts) out.set(a.id, await readProfileCookies(state, a));
+  return out;
+}
+
+async function enableLock(passphrase) {
+  const state = await getState();
+  if (state.lock) throw new Error("The lock is already on.");
+  const plain = await allPlainCookies(state);
+  const { lock, raw } = await newLock(passphrase);
+  state.lock = lock;
+  await saveSessionKey(raw);
+  for (const a of state.accounts) await writeProfileCookies(state, a, plain.get(a.id));
+  await setState(state);
+  return viewModel({ note: "Lock on. Saved sessions are encrypted." });
+}
+
+async function changePassphrase(oldPass, newPass) {
+  const state = await getState();
+  if (!state.lock) throw new Error("The lock is off.");
+  const { raw: oldRaw } = await keyFromPassphrase(state.lock, oldPass);
+  await saveSessionKey(oldRaw);
+  const plain = await allPlainCookies(state);
+  const { lock, raw } = await newLock(newPass);
+  state.lock = lock;
+  await saveSessionKey(raw);
+  for (const a of state.accounts) await writeProfileCookies(state, a, plain.get(a.id));
+  await setState(state);
+  return viewModel({ note: "Passphrase changed." });
+}
+
+async function disableLock(passphrase) {
+  const state = await getState();
+  if (!state.lock) throw new Error("The lock is off.");
+  const { raw } = await keyFromPassphrase(state.lock, passphrase);
+  await saveSessionKey(raw);
+  const plain = await allPlainCookies(state);
+  state.lock = null;
+  for (const a of state.accounts) await writeProfileCookies(state, a, plain.get(a.id));
+  await setState(state);
+  await clearSessionKey();
+  return viewModel({ note: "Lock off. Sessions are stored unencrypted on this computer." });
+}
+
+async function unlock(passphrase) {
+  const state = await getState();
+  if (!state.lock) return viewModel();
+  const { raw } = await keyFromPassphrase(state.lock, passphrase);
+  await saveSessionKey(raw);
+  queueMicrotask(() => exclusive(() => followCswap()).catch(() => {}));
+  return viewModel({ note: "Unlocked until the browser closes." });
+}
+
+async function lockNow() {
+  await clearSessionKey();
+  return viewModel({ note: "Locked." });
+}
+
+/* --------------------------------------------------------------- backup --- */
+
+/** Returns the backup file's text. Always encrypted: plaintext export is refused. */
+async function exportBackup(passphrase) {
+  checkPassphrase(passphrase);
+  const state = await getState();
+  if (!(await isUnlocked(state))) throw new LockedError();
+  const accounts = [];
+  for (const a of state.accounts) {
+    const { enc, cookies, ...meta } = a;
+    accounts.push({ ...meta, cookies: await readProfileCookies(state, a) });
+  }
+  const salt = randomBytes(16);
+  const key = await importAesKey(await deriveKeyBytes(passphrase, salt, PBKDF2_ITERATIONS));
+  const box = await encryptJson(key, { accounts, exportedAt: Date.now() });
+  return {
+    file: JSON.stringify({
+      format: BACKUP_FORMAT,
+      version: 1,
+      kdf: { name: "PBKDF2", hash: "SHA-256", iterations: PBKDF2_ITERATIONS, salt: toB64(salt) },
+      cipher: "AES-GCM-256",
+      ...box
+    }),
+    count: accounts.length
+  };
+}
+
+async function importBackup(text, passphrase) {
+  let file;
+  try {
+    file = JSON.parse(text);
+  } catch {
+    throw new Error("That file is not a backup from this extension.");
+  }
+  if (file?.format !== BACKUP_FORMAT || !file.kdf || !file.iv || !file.ct) {
+    throw new Error("That file is not a backup from this extension.");
+  }
+  const key = await importAesKey(
+    await deriveKeyBytes(passphrase, fromB64(file.kdf.salt), file.kdf.iterations)
+  );
+  let payload;
+  try {
+    payload = await decryptJson(key, file);
+  } catch {
+    throw new Error("Wrong passphrase, or the file is damaged.");
+  }
+
+  const state = await getState();
+  if (!(await isUnlocked(state))) throw new LockedError();
+  let added = 0;
+  let updated = 0;
+  for (const incoming of payload.accounts || []) {
+    const { cookies, ...meta } = incoming;
+    let account =
+      (meta.email && findByIdentity(state, meta.email, meta.orgUuid)) ||
+      state.accounts.find((a) => a.id === meta.id);
+    if (account) {
+      updated++;
+      Object.assign(account, { ...meta, id: account.id });
+    } else {
+      added++;
+      account = { ...meta, id: crypto.randomUUID() };
+      state.accounts.push(account);
+    }
+    await writeProfileCookies(state, account, Array.isArray(cookies) ? cookies : []);
+  }
+  await setState(state);
+  return viewModel({ note: `Imported: ${added} new, ${updated} updated.` });
+}
+
+/* --------------------------------------------------------- cswap bridge --- */
+
+const pickAccount = (a) => ({
+  number: Number.isInteger(a?.number) ? a.number : null,
+  email: typeof a?.email === "string" ? a.email : null,
+  orgUuid: typeof a?.orgUuid === "string" ? a.orgUuid : null,
+  orgName: typeof a?.orgName === "string" ? a.orgName : null,
+  disabled: Boolean(a?.disabled)
+});
+
+/** Brings the browser to cswap's active account, if the settings allow it. */
+async function followCswap() {
+  const state = await getState();
+  if (!state.settings.followCswap) return;
+  const { cswap } = await bridgeStatus();
+  if (!cswap?.email) return;
+
+  const guard = (await chrome.storage.session.get(GUARD_KEY))[GUARD_KEY];
+  if (guard && sameEmail(guard.email, cswap.email) && Date.now() < guard.until) {
+    await chrome.storage.session.remove(GUARD_KEY); // the switch we asked for: already here
+    return;
+  }
+
+  const target = findByIdentity(state, cswap.email, cswap.orgUuid);
+  if (!target) {
+    await patchBridgeStatus({ follow: `No browser profile for ${cswap.email}. Add it.` });
+    return;
+  }
+  if (target.id === state.activeId && (await liveSessionBelongsTo(target))) {
+    await patchBridgeStatus({ follow: null });
+    return;
+  }
+  if (!(await isUnlocked(state))) {
+    await patchBridgeStatus({ follow: `cswap moved to ${cswap.email}. Unlock to follow.` });
+    return;
+  }
+  const result = await switchTo(target.id, "cswap");
+  await patchBridgeStatus({ follow: null, lastFollow: { label: target.label, note: result.note } });
+}
+
+async function onBridgeMessage(msg) {
+  if (settleRequest(msg)) return;
+  switch (msg?.type) {
+    case "hello":
+      await patchBridgeStatus({
+        connected: true,
+        error: msg.cswapFound ? null : "The bridge runs, but it cannot find cswap.",
+        hostVersion: String(msg.version || "")
+      });
+      break;
+    case "accounts":
+      await patchBridgeStatus({
+        accounts: Array.isArray(msg.accounts) ? msg.accounts.map(pickAccount) : []
+      });
+      break;
+    case "active": {
+      const before = (await bridgeStatus()).cswap;
+      const cswap = pickAccount(msg);
+      await patchBridgeStatus({ cswap, error: null });
+      if (!sameEmail(before?.email, cswap.email)) console.info("[Lockstep] cswap is on account", cswap.number);
+      await exclusive(() => followCswap());
+      break;
+    }
+    case "error":
+      await patchBridgeStatus({ error: String(msg.message || "cswap error") });
+      break;
+    default:
+      break;
   }
 }
+
+setBridgeHandler(onBridgeMessage);
+
+async function refreshCswapAccounts() {
+  if (!bridgeConnected()) return viewModel();
+  try {
+    const res = await requestBridge({ cmd: "list" }, 20_000);
+    if (res.ok) {
+      await patchBridgeStatus({ accounts: (res.accounts || []).map(pickAccount) });
+    }
+  } catch (err) {
+    await patchBridgeStatus({ error: err.message });
+  }
+  return viewModel();
+}
+
+/* ------------------------------------------------------- browser events --- */
+
+// A switch that lands on /login means that profile's session has expired.
+chrome.tabs.onUpdated.addListener(async (_tabId, info, tab) => {
+  const url = info.url || (info.status === "complete" ? tab.url : null);
+  if (!url || !/^https:\/\/claude\.ai\/(login|logout)/.test(url)) return;
+  const check = (await chrome.storage.session.get(CHECK_KEY))[CHECK_KEY];
+  if (!check || Date.now() > check.until) return;
+  await chrome.storage.session.remove(CHECK_KEY);
+  await exclusive(async () => {
+    const state = await getState();
+    const account = state.accounts.find((a) => a.id === check.id);
+    if (!account || (await isLoggedIn())) return;
+    account.needsRelogin = true;
+    await setState(state);
+    await updateBadge(state);
+  });
+});
+
+// During Add account, save the new login as soon as it appears. claude.ai sets
+// lastActiveOrg and friends right after sessionKey, so wait a moment first.
+let autoSaveTimer = null;
+chrome.cookies.onChanged.addListener(async ({ cookie, removed }) => {
+  if (removed || cookie.name !== "sessionKey" || !cookie.domain.endsWith("claude.ai")) return;
+  if (cookie.partitionKey) return; // Claude in Chrome's own partitioned jar
+  if (!(await chrome.storage.session.get(ADDING_KEY))[ADDING_KEY]) return;
+  await updateBadge();
+  clearTimeout(autoSaveTimer);
+  autoSaveTimer = setTimeout(() => {
+    exclusive(async () => {
+      if (!(await chrome.storage.session.get(ADDING_KEY))[ADDING_KEY]) return;
+      const state = await getState();
+      if (!(await isUnlocked(state)) || !(await isLoggedIn())) return; // popup offers it instead
+      const v = await addCurrentAccount("");
+      console.info("[Lockstep] auto-saved the new login:", v.note);
+    }).catch((err) => console.warn("[Lockstep] auto-save failed:", err?.message || err));
+  }, 3000);
+});
+
+chrome.commands.onCommand.addListener((command) => {
+  if (command === "next-account") {
+    exclusive(() => cycleNext()).catch((err) => console.warn("[Lockstep] cycle failed:", err.message));
+  }
+});
 
 /* ---------------------------------------------------------------- router --- */
 
 const HANDLERS = {
-  getState: async () => ({ state: await getState(), loggedIn: await isLoggedIn() }),
-  addCurrent: ({ label }) => addCurrentAccount(label),
-  switchTo: ({ id }) => switchTo(id),
-  freshSession: () => startFreshSession(),
-  refreshActive: () => refreshActive(),
-  rename: ({ id, label }) => renameAccount(id, label),
-  remove: ({ id }) => removeAccount(id),
-  openClaude: () => openClaude()
+  getState: () => viewModel(),
+  addCurrent: ({ label }) => exclusive(() => addCurrentAccount(label)),
+  switchTo: ({ id }) => exclusive(() => switchTo(id, "user")),
+  addAccount: () => exclusive(() => startAddAccount()),
+  refreshActive: () => exclusive(() => refreshActive()),
+  edit: (msg) => exclusive(() => editAccount(msg)),
+  reorder: ({ ids }) => exclusive(() => reorder(Array.isArray(ids) ? ids : [])),
+  remove: ({ id }) => exclusive(() => removeAccount(id)),
+  setSettings: ({ settings }) => exclusive(() => setSettings(settings || {})),
+  unlock: ({ passphrase }) => exclusive(() => unlock(passphrase)),
+  lockNow: () => exclusive(() => lockNow()),
+  enableLock: ({ passphrase }) => exclusive(() => enableLock(passphrase)),
+  changePassphrase: ({ oldPassphrase, passphrase }) =>
+    exclusive(() => changePassphrase(oldPassphrase, passphrase)),
+  disableLock: ({ passphrase }) => exclusive(() => disableLock(passphrase)),
+  exportBackup: ({ passphrase }) => exclusive(() => exportBackup(passphrase)),
+  importBackup: ({ text, passphrase }) => exclusive(() => importBackup(text, passphrase)),
+  refreshCswap: () => refreshCswapAccounts(),
+  restartCic: () => getState().then(restartClaudeInChrome).then((note) => viewModel({ note })),
+  openClaude: () => focusOrOpen("https://claude.ai/new").then(() => null),
+  defaults: () => Promise.resolve({ settings: DEFAULT_SETTINGS })
 };
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Our own pages only (popup/options); there are no content scripts.
+  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(""))) {
+    return false;
+  }
   const handler = HANDLERS[msg?.type];
   if (!handler) {
-    sendResponse({ ok: false, error: t("errUnknownAction", msg?.type) });
+    sendResponse({ ok: false, error: `Unknown action: ${msg?.type}` });
     return false;
   }
   handler(msg)
     .then((data) => sendResponse({ ok: true, data }))
-    .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
-  return true; // async response
+    .catch((err) =>
+      sendResponse({ ok: false, error: err?.message || String(err), locked: Boolean(err?.locked) })
+    );
+  return true;
+});
+
+/* --------------------------------------------------------------- startup --- */
+
+getState().then((state) => {
+  if (state.settings.bridgeEnabled) connectBridge();
+  updateBadge(state).catch(() => {});
 });

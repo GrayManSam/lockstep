@@ -1,55 +1,34 @@
 {
   "manifest_version": 3,
-  "name": "__MSG_extName__",
-  "version": "1.0.2",
-  "description": "__MSG_extDesc__",
-  "default_locale": "en",
-  "permissions": [
-    "cookies",
-    "storage",
-    "tabs"
-  ],
-  "host_permissions": [
-    "https://claude.ai/*",
-    "https://*.claude.ai/*",
-    "https://*.anthropic.com/*"
-  ],
-  "background": {
-    "service_worker": "background.js",
-    "type": "module",
-    "scripts": [
-      "background.js"
-    ]
-  },
-  "browser_specific_settings": {
-    "gecko": {
-      "id": "claude-switch-account@smeagolworms4",
-      "strict_min_version": "140.0",
-      "data_collection_permissions": {
-        "required": [
-          "none"
-        ]
-      }
-    }
-  },
+  "name": "Lockstep: account switcher for Claude",
+  "version": "0.1.0",
+  "description": "Switch claude.ai accounts in one click, and keep the browser on the account cswap gives Claude Code.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuaC3c/iQbvrUHAz3RmkuCaw+OMr6XEkD/NB9qWo+vheLzntZFRfC8riZzQnE7BfYBag04b2k4gRlZhcAeqPfmg61c7HjiSN+mScsaFKI7dvfQtd8oH9usuuVFERajUapBf3Wgw+Ng9CEvA9WtY/awjcafQVYE2dp882xihLIb7RhzmO9xYxYvIKg7OW5bOKU9CQQ1G3V3/U6d1Q3PiqLs28/4y9fZE86bpLWIeFD713mM2tbt0iTUW9XUcz5UP43zvSPeURsZ0xtc3RQxgZ2i+pe1slZAOePIwfZ/3tSi2ldvhvUX4dYyZLiMZ66QLcB4FoKoVmnXBQgru5r9cg76QIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["cookies", "storage", "tabs", "nativeMessaging", "management"],
+  "host_permissions": ["https://claude.ai/*", "https://*.claude.ai/*", "https://*.anthropic.com/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "__MSG_appTitle__",
+    "default_title": "Lockstep: switch Claude account",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
       "48": "icons/icon48.png",
-      "64": "icons/icon64.png",
-      "96": "icons/icon96.png",
       "128": "icons/icon128.png"
+    }
+  },
+  "options_page": "options.html",
+  "commands": {
+    "next-account": {
+      "suggested_key": { "default": "Alt+Shift+C" },
+      "description": "Switch to the next saved account"
     }
   },
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
     "48": "icons/icon48.png",
-    "64": "icons/icon64.png",
-    "96": "icons/icon96.png",
     "128": "icons/icon128.png"
   }
 }

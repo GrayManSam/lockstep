@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Lockstep settings</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Lockstep</h1>
+      <div id="status" class="status" hidden role="status"></div>
+
+      <p class="help">
+        Don't click <b>Log out</b> on claude.ai for a saved account: that ends the session on
+        Anthropic's side and the saved copy stops working. Use <b>Add account</b> instead.
+      </p>
+
+      <section>
+        <h2>Accounts</h2>
+        <p class="hint">Drag to reorder. The order is also the order of the Alt+Shift+C shortcut.</p>
+        <ul id="accounts" class="accounts"></ul>
+        <p id="no-accounts" class="hint" hidden>No account saved yet.</p>
+        <button id="add-account" class="ghost">⇥ Add account</button>
+      </section>
+
+      <section>
+        <h2>Passphrase lock</h2>
+        <p id="lock-state" class="hint"></p>
+        <form id="lock-on" hidden>
+          <input id="lock-new" type="password" autocomplete="new-password" placeholder="New passphrase (8+ characters)" minlength="8" required />
+          <input id="lock-new2" type="password" autocomplete="new-password" placeholder="Repeat it" minlength="8" required />
+          <button class="primary" type="submit">Turn the lock on</button>
+        </form>
+        <form id="lock-change" hidden>
+          <input id="lock-old" type="password" autocomplete="current-password" placeholder="Current passphrase" required />
+          <input id="lock-next" type="password" autocomplete="new-password" placeholder="New passphrase" minlength="8" required />
+          <button class="ghost" type="submit">Change passphrase</button>
+        </form>
+        <div id="lock-tools" class="row" hidden>
+          <button id="lock-now" class="ghost" type="button">Lock now</button>
+          <form id="lock-off" class="inline">
+            <input id="lock-off-pass" type="password" autocomplete="current-password" placeholder="Passphrase" required />
+            <button class="ghost danger" type="submit">Turn the lock off</button>
+          </form>
+        </div>
+        <form id="unlock" hidden>
+          <input id="unlock-pass" type="password" autocomplete="current-password" placeholder="Passphrase" required />
+          <button class="primary" type="submit">Unlock</button>
+        </form>
+      </section>
+
+      <section>
+        <h2>Backup</h2>
+        <p class="hint">
+          Backups are always encrypted with a passphrase you choose here (it can differ from the
+          lock passphrase). Keep that passphrase: without it the file cannot be read.
+        </p>
+        <form id="export">
+          <input id="export-pass" type="password" autocomplete="new-password" placeholder="Backup passphrase (8+ characters)" minlength="8" required />
+          <button class="ghost" type="submit">Export encrypted backup</button>
+        </form>
+        <form id="import">
+          <input id="import-file" type="file" accept=".json,application/json" required />
+          <input id="import-pass" type="password" autocomplete="off" placeholder="Backup passphrase" required />
+          <button class="ghost" type="submit">Import backup</button>
+        </form>
+      </section>
+
+      <section>
+        <h2>Claude Code sync (cswap)</h2>
+        <p id="bridge-state" class="hint"></p>
+        <label class="check"><input type="checkbox" id="s-bridgeEnabled" /> Connect to the local cswap bridge</label>
+        <label class="check"><input type="checkbox" id="s-followCswap" /> Follow cswap: switch the browser when cswap switches Claude Code</label>
+        <label class="check"><input type="checkbox" id="s-restartCic" /> Restart Claude in Chrome after every switch</label>
+        <label class="check"><input type="checkbox" id="s-reverseSync" /> Also run <code>cswap switch</code> when I switch in the browser</label>
+        <label class="field">Claude in Chrome extension ID
+          <input id="s-cicExtensionId" type="text" spellcheck="false" maxlength="32" />
+        </label>
+        <div class="row">
+          <button id="save-sync" class="ghost" type="button">Save sync settings</button>
+          <button id="restart-cic" class="ghost" type="button">Restart Claude in Chrome now</button>
+        </div>
+        <p class="hint">
+          The bridge follows cswap's <b>default</b> account only. Terminals started with
+          <code>cswap run N</code> use their own account and are not tracked. If Claude Code's browser
+          tools say "not connected" after a switch, run <code>/chrome</code> and choose Reconnect.
+        </p>
+      </section>
+
+      <section>
+        <h2>Cookies</h2>
+        <label class="field">Cookie names to leave alone (one per line, <code>prefix*</code> allowed)
+          <textarea id="s-exclude" rows="4" spellcheck="false"></textarea>
+        </label>
+        <button id="save-cookies" class="ghost" type="button">Save</button>
+      </section>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

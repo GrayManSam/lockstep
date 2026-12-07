@@ -1,27 +1,18 @@
 #!/usr/bin/env bash
-# Builds dist/claude-switch-account-<version>.zip, ready to load or publish.
+# Runs the tests, then builds dist/lockstep-<version>.zip.
 set -euo pipefail
-
 cd "$(dirname "$0")/.."
 
-VERSION="${1:-$(node -p "require('./manifest.json').version")}"
-OUT="dist/claude-switch-account-${VERSION}.zip"
+VERSION="$(node -p "require('./manifest.json').version")"
+OUT="dist/lockstep-${VERSION}.zip"
 
-# An MV3 manifest without default_locale breaks every __MSG_*__, so check first.
-node -e '
-  const m = require("./manifest.json");
-  if (!m.default_locale) throw new Error("manifest.default_locale is missing");
-  const fs = require("fs");
-  for (const l of fs.readdirSync("_locales")) JSON.parse(fs.readFileSync(`_locales/${l}/messages.json`));
-  console.log(`manifest v${m.version} ok - locales: ${fs.readdirSync("_locales").join(", ")}`);
-'
+node --test tests/extension.test.mjs
+python3 -m unittest discover -s tests
 
 rm -rf dist
 mkdir -p dist
-
 zip -r -q "$OUT" \
   manifest.json background.js popup.html popup.css popup.js \
-  _locales icons \
+  options.html options.css options.js lib icons LICENSE \
   -x '*.DS_Store'
-
 echo "-> $OUT ($(du -h "$OUT" | cut -f1))"
