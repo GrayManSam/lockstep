@@ -254,16 +254,28 @@ def last_use(provider: str) -> dict[str, Any] | None:
         return None
     previous = data.get("previous") if isinstance(data.get("previous"), dict) else {}
     profile = data.get("profile")
+    at = data.get("at")
     return {
+        "at": float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
         "profile": profile if isinstance(profile, str) and PROFILE_NAME.fullmatch(profile) else None,
         "email": clean_email(data.get("email")),
         "previousEmail": clean_email(previous.get("email")),
     }
 
 
-def reverted(active_email: str | None, record: dict[str, Any] | None) -> dict[str, Any] | None:
+# A session writes its old login back when it renews its tokens, within hours of
+# a switch. After this long, going back to that account is the user's own login.
+REVERT_WINDOW_SECONDS = 12 * 3600
+
+
+def reverted(
+    active_email: str | None, record: dict[str, Any] | None, now: float | None = None
+) -> dict[str, Any] | None:
     """The default sign-in went back to the one `auth use` replaced: a running session wrote it back."""
     if not active_email or not record or not record["email"] or not record["previousEmail"]:
+        return None
+    at = record.get("at")
+    if at is None or (now if now is not None else time.time()) - at > REVERT_WINDOW_SECONDS:
         return None
     now = active_email.lower()
     if now == record["previousEmail"].lower() and now != record["email"].lower():
@@ -482,6 +494,9 @@ class Bridge:
             return
         try:
             self.refresh_firstchair(force=True)
+            if self._fc_error:  # say what failed, not "no login for that email"
+                send({**reply, "ok": False, "error": self._fc_error})
+                return
             snapshot = self.cli_snapshot(service)
             if snapshot["active"] and snapshot["active"]["email"].lower() == email.lower():
                 send({**reply, "ok": True, "profile": None, "already": True})

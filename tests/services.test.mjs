@@ -342,6 +342,39 @@ test("a running Codex that writes its old login back doesn't drag the browser al
   await assert.rejects(message(chrome, "reapplyCli", { service: "claude" }), /cswap/);
 });
 
+test("ChatGPT's and Grok's CLI reports arriving together both stick", async () => {
+  const port = chrome._port();
+  port._emit({ type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.D.email }, profiles: [] });
+  port._emit({ type: "cli", service: "grok", found: true, active: { email: PEOPLE.G.email }, profiles: [] });
+  await new Promise((r) => setTimeout(r, 60));
+  const { bridge } = await message(chrome, "getState");
+  assert.equal(bridge.cli.chatgpt.active.email, PEOPLE.D.email);
+  assert.equal(bridge.cli.grok.active.email, PEOPLE.G.email);
+  // A CLI check failure belongs to the ChatGPT and Grok tabs, not cswap's, and a good report clears it.
+  port._emit({ type: "error", message: "cli check failed: TypeError" });
+  await new Promise((r) => setTimeout(r, 20));
+  let v = await message(chrome, "getState");
+  assert.equal(v.bridge.error, null);
+  assert.equal(v.bridge.cliErrors.grok, "cli check failed: TypeError");
+  port._emit({ type: "cli", service: "grok", found: true, active: { email: PEOPLE.G.email }, profiles: [] });
+  await new Promise((r) => setTimeout(r, 20));
+  v = await message(chrome, "getState");
+  assert.equal(v.bridge.cliErrors.grok, undefined);
+  assert.equal(v.bridge.cliErrors.chatgpt, "cli check failed: TypeError");
+});
+
+test("a manual Grok login as someone else is never saved into the active account", async () => {
+  await message(chrome, "switchTo", { service: "grok", id: ids.G });
+  const before = JSON.stringify(chrome.storage.local.data.cmc_state.services.grok.accounts.find((a) => a.id === ids.G));
+  // Logged in by hand as a third person whose email grok.com doesn't give.
+  chrome._setLive("sso", "GROK-Z-manual", ".grok.com");
+  const v = await message(chrome, "switchTo", { service: "grok", id: ids.H });
+  const after = JSON.stringify(chrome.storage.local.data.cmc_state.services.grok.accounts.find((a) => a.id === ids.G));
+  assert.equal(after, before, "G's saved login is untouched");
+  assert.ok(!stored().includes("GROK-Z-manual"));
+  assert.equal(v.state.services.grok.activeId, ids.H);
+});
+
 test("lock, backup and handover carry every service", async () => {
   await message(chrome, "enableLock", { passphrase: "services pass 1" });
   for (const s of SECRETS) assert.ok(!stored().includes(s), `${s} encrypted at rest`);
@@ -358,6 +391,29 @@ test("lock, backup and handover carry every service", async () => {
     chrome._events.onExternal({ type: "lockstep:count" }, { id: "edkkekeommhnneecpbpmkbegggemifmb" }, resolve)
   );
   assert.equal(reply.count, 5);
+});
+
+test("a backup with ChatGPT or Grok accounts can't be read by 0.2, and 0.2 can't take them over", async () => {
+  await message(chrome, "unlock", { passphrase: "services pass 1" }).catch(() => {});
+  const { file } = await message(chrome, "exportBackup", { passphrase: "backup pass 789" });
+  assert.equal(JSON.parse(file).format, "lockstep-backup", "0.2 only reads claude-account-switcher-backup");
+  const old = await new Promise((resolve) =>
+    chrome._events.onExternal({ type: "lockstep:handover" }, { id: "edkkekeommhnneecpbpmkbegggemifmb" }, resolve)
+  );
+  assert.equal(old.ok, false);
+  assert.match(old.error, /Update the other Lockstep copy to 0.3/);
+  const ok = await new Promise((resolve) =>
+    chrome._events.onExternal({ type: "lockstep:handover", services: true }, { id: "edkkekeommhnneecpbpmkbegggemifmb" }, resolve)
+  );
+  assert.equal(ok.ok, true);
+});
+
+test("a site granted while the popup closed still turns its tab on", async () => {
+  await turnOn("grok", { enabled: false });
+  assert.equal((await message(chrome, "getState")).state.services.grok.settings.enabled, false);
+  chrome._events.onPermissionAdded({ origins: SERVICES.grok.origins });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal((await message(chrome, "getState")).state.services.grok.settings.enabled, true);
 });
 
 test("taking the site permission away turns that tab off", async () => {

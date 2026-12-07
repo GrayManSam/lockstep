@@ -573,7 +573,7 @@ class CliProcessTest(unittest.TestCase):
     def test_a_running_session_that_writes_its_old_login_back_is_reported(self) -> None:
         record = Path(self.env["XDG_STATE_HOME"]) / "firstchair/accounts/codex/.last-use.json"
         # First Chair switched the default from Ada to Bo (profile personal)...
-        record.write_text(json.dumps({"at": 1, "profile": "personal", "email": "bo.sample@example.org",
+        record.write_text(json.dumps({"at": time.time() - 60, "profile": "personal", "email": "bo.sample@example.org",
                                       "previous": {"profile": None, "email": "ada.tester@example.com"},
                                       "token": SECRET}))
         # ...and a Codex that was still running put Ada back: the default is Ada again.
@@ -587,6 +587,21 @@ class CliProcessTest(unittest.TestCase):
         write_codex(self.codex, {"email": "dee.sample@example.com"})
         self.assertIsNone(self.recv_until(lambda m: m["type"] == "cli")["reverted"])
         self.assertNotIn(SECRET.encode(), b"".join(self.raw))
+
+    def test_an_old_switch_is_not_a_revert(self) -> None:
+        record = {"at": 1000.0, "profile": "b", "email": "bo@example.org", "previousEmail": "ada@example.com"}
+        self.assertIsNotNone(cswap_bridge.reverted("ada@example.com", record, now=1000.0 + 3600))
+        # A day later, signing in as Ada again is the user's own choice.
+        self.assertIsNone(cswap_bridge.reverted("ada@example.com", record, now=1000.0 + 86400))
+        self.assertIsNone(cswap_bridge.reverted("ada@example.com", {**record, "at": None}, now=1000.0))
+
+    def test_use_reports_a_firstchair_failure_as_such(self) -> None:
+        self.start(FAKE_FC_MODE="garbage")
+        self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "grok")
+        self.send({"cmd": "use", "service": "chatgpt", "email": "bo.sample@example.org", "reqId": 3})
+        answer = self.recv_until(lambda m: m.get("reqId") == 3)
+        self.assertFalse(answer["ok"])
+        self.assertIn("firstchair failed", answer["error"])
 
     def test_firstchair_prints_garbage(self) -> None:
         self.start(FAKE_FC_MODE="garbage")

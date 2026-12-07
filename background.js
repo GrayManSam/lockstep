@@ -83,6 +83,9 @@ const UPDATE_KEY = "lockstep_update"; // { checkedAt, latest }: GitHub copies on
 // Both strings predate the Lockstep name; changing them would break existing locks and backups.
 const VERIFIER = "claude-account-switcher";
 const BACKUP_FORMAT = "claude-account-switcher-backup";
+// A backup holding ChatGPT or Grok accounts: 0.2 checks the format name and refuses
+// it, where it would otherwise file those accounts under Claude.
+const BACKUP_FORMAT_SERVICES = "lockstep-backup";
 
 /* ------------------------------------------------------------ serialize --- */
 
@@ -225,6 +228,12 @@ async function liveSessionBelongsTo(id, account, { confirm = false } = {}) {
   if (account.sessionHash && account.sessionHash === (await liveSessionHash(svc))) return true;
   const org = await liveWorkspace(svc);
   if (account.orgUuid && org && account.orgUuid !== org) return false;
+  if (!svc.workspaceCookie) {
+    // Grok has no workspace cookie to rule anyone out, so a session that isn't
+    // the one saved counts as this account only when the site names the same email.
+    const { email } = await probeIdentity(id);
+    return Boolean(email && account.email && sameEmail(email, account.email));
+  }
   if (confirm && account.email) {
     const { email } = await probeIdentity(id);
     if (email) return sameEmail(email, account.email);
@@ -370,20 +379,26 @@ async function detectActive(state, id = "claude") {
   const active = box.accounts.find((a) => a.id === box.activeId);
   let liveUnsaved = false;
   if (match) {
-    if (match.id !== box.activeId) {
-      box.activeId = match.id;
-      await setState(state);
-    }
+    if (match.id !== box.activeId) await recordActive(state, id, match.id);
   } else if (active && (await liveSessionBelongsTo(id, active))) {
     // Same account, the session cookie has simply rotated since the last snapshot.
   } else {
     liveUnsaved = true;
-    if (box.activeId) {
-      box.activeId = null;
-      await setState(state);
-    }
+    if (box.activeId) await recordActive(state, id, null);
   }
   return { loggedIn: true, liveUnsaved };
+}
+
+/**
+ * Stores which account is active, and nothing else. detectActive runs outside
+ * the action queue (every popup open), so writing back the whole state it read
+ * could undo a switch or a save that finished in the meantime.
+ */
+async function recordActive(state, id, accountId) {
+  slot(state, id).activeId = accountId;
+  const fresh = await getState();
+  slot(fresh, id).activeId = accountId;
+  await setState(fresh);
 }
 
 async function viewModel(extra = {}) {
@@ -528,7 +543,7 @@ async function switchTo(id, accountId, source = "user") {
       [GUARD_KEY]: { email: target.email, until: Date.now() + 30_000, service: id }
     });
     try {
-      const res = await requestBridge({ cmd: "use", service: id, email: target.email }, 40_000);
+      const res = await requestBridge({ cmd: "use", service: id, email: target.email }, 90_000);
       if (!res.ok) notes.push(`First Chair: ${res.error || "switch failed"}`);
       else if (!res.already) notes.push(`${svc.cliName} switched to ${target.email} (First Chair ${res.profile}).`);
     } catch (err) {
@@ -800,8 +815,8 @@ async function exportBackup(passphrase) {
   const box = await encryptJson(key, { accounts, exportedAt: Date.now() });
   return {
     file: JSON.stringify({
-      format: BACKUP_FORMAT,
-      version: 1,
+      format: accounts.some((a) => a.service !== "claude") ? BACKUP_FORMAT_SERVICES : BACKUP_FORMAT,
+      version: accounts.some((a) => a.service !== "claude") ? 2 : 1,
       kdf: { name: "PBKDF2", hash: "SHA-256", iterations: PBKDF2_ITERATIONS, salt: toB64(salt) },
       cipher: "AES-GCM-256",
       ...box
@@ -835,7 +850,7 @@ async function importBackup(text, passphrase) {
   } catch {
     throw new Error("That file is not a backup from this extension.");
   }
-  if (file?.format !== BACKUP_FORMAT || !file.kdf || !file.iv || !file.ct) {
+  if (![BACKUP_FORMAT, BACKUP_FORMAT_SERVICES].includes(file?.format) || !file.kdf || !file.iv || !file.ct) {
     throw new Error("That file is not a backup from this extension.");
   }
   const { iterations, salt } = file.kdf;
@@ -896,8 +911,7 @@ const pickAccount = (a) => ({
 /** Records why a service is not following (null clears it). Claude's note keeps 0.2's field. */
 async function setFollowNote(id, text) {
   if (id === "claude") return patchBridgeStatus({ follow: text });
-  const notes = { ...((await bridgeStatus()).followNotes || {}), [id]: text };
-  return patchBridgeStatus({ followNotes: notes });
+  return patchBridgeStatus((status) => ({ followNotes: { ...(status.followNotes || {}), [id]: text } }));
 }
 
 /** Brings a service's browser account to the CLI's account, if the settings allow it. */
@@ -1009,10 +1023,15 @@ function pickCli(msg) {
 }
 
 async function storeCli(id, msg) {
-  const status = await bridgeStatus();
-  const before = status.cli?.[id]?.active?.email || null;
   const picked = pickCli(msg);
-  await patchBridgeStatus({ cli: { ...(status.cli || {}), [id]: picked } });
+  let before = null;
+  await patchBridgeStatus((status) => {
+    before = status.cli?.[id]?.active?.email || null;
+    // A good report clears an earlier First Chair error for this service.
+    const cliErrors = { ...(status.cliErrors || {}) };
+    delete cliErrors[id];
+    return { cli: { ...(status.cli || {}), [id]: picked }, cliErrors };
+  });
   return !sameEmail(before, picked.active?.email) && Boolean(picked.active?.email);
 }
 
@@ -1048,9 +1067,13 @@ async function onBridgeMessage(msg) {
     }
     case "error": {
       const message = String(msg.message || "cswap error").slice(0, 500);
-      // First Chair trouble must not read as a broken cswap link.
-      if (message.startsWith("firstchair failed")) await patchBridgeStatus({ cliError: message });
-      else await patchBridgeStatus({ error: message });
+      // First Chair and CLI trouble must not read as a broken cswap link.
+      if (/^(firstchair failed|cli check failed)/.test(message)) {
+        await patchBridgeStatus({
+          cliError: message,
+          cliErrors: Object.fromEntries(OPTIONAL_SERVICE_IDS.map((x) => [x, message]))
+        });
+      } else await patchBridgeStatus({ error: message });
       break;
     }
     default:
@@ -1080,7 +1103,7 @@ async function reapplyCli(id) {
   const revert = (await bridgeStatus()).cli?.[id]?.reverted;
   if (!revert || !bridgeConnected()) throw new Error(`Nothing to switch back: ${svc.cliName} is where First Chair left it.`);
   await chrome.storage.session.set({ [GUARD_KEY]: { email: revert.target, until: Date.now() + 30_000, service: id } });
-  const res = await requestBridge({ cmd: "use", service: id, email: revert.target }, 40_000);
+  const res = await requestBridge({ cmd: "use", service: id, email: revert.target }, 90_000);
   if (!res.ok) throw new Error(`First Chair: ${res.error || "switch failed"}`);
   await setFollowNote(id, null);
   return viewModel({ note: `${svc.cliName} is back on ${revert.target}.` });
@@ -1093,7 +1116,7 @@ async function refreshCli(id) {
   if (!bridgeConnected()) return viewModel();
   try {
     const res = await requestBridge({ cmd: "cli", service: id }, 20_000);
-    if (res.ok && (await storeCli(id, res))) await followCli(id);
+    if (res.ok && (await storeCli(id, res))) await exclusive(() => followCli(id));
   } catch {
     /* an older bridge, or First Chair is slow: the tab just shows no CLI line */
   }
@@ -1127,7 +1150,8 @@ async function takeOverFromOtherCopy() {
     throw new Error("This copy already has saved accounts. Export a backup from the other copy and import it here instead.");
   }
   for (const id of otherCopies()) {
-    const res = await chrome.runtime.sendMessage(id, { type: "lockstep:handover" }).catch(() => null);
+    // "services": this copy keeps ChatGPT and Grok accounts; a 0.2 copy would drop them.
+    const res = await chrome.runtime.sendMessage(id, { type: "lockstep:handover", services: true }).catch(() => null);
     const incoming = res?.ok ? res.state : null;
     const services = incoming?.services || {};
     const count =
@@ -1141,6 +1165,15 @@ async function takeOverFromOtherCopy() {
         settings: { ...mine.settings, ...(incoming.settings || {}), bridgeEnabled: true }
       }
     });
+    // Site access is granted per copy: a service the other copy had on stays
+    // off here until this copy is given the site too.
+    const taken = await getState();
+    for (const sid of OPTIONAL_SERVICE_IDS) {
+      if (serviceSettings(taken.settings, sid).enabled && !(await hasSiteAccess(sid))) {
+        taken.settings.services[sid] = { ...serviceSettings(taken.settings, sid), enabled: false };
+      }
+    }
+    await setState(taken);
     await chrome.storage.local.remove(HANDED_KEY);
     await chrome.runtime.sendMessage(id, { type: "lockstep:handed-over" }).catch(() => null);
     connectBridge();
@@ -1164,7 +1197,14 @@ chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
       return reply(async () => ({ count: everyAccount(await getState()).length }));
     case "lockstep:handover":
       return reply(() =>
-        exclusive(async () => ({ state: (await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY] || null }))
+        exclusive(async () => {
+          const state = await getState();
+          // A copy older than 0.3 would keep the Claude accounts and silently drop the rest.
+          if (!msg.services && everyAccount(state).some((x) => x.service !== "claude")) {
+            throw new Error("Update the other Lockstep copy to 0.3 or later first: it can't keep ChatGPT and Grok accounts.");
+          }
+          return { state: (await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY] || null };
+        })
       );
     case "lockstep:handed-over":
       // The other copy runs things now. Stand down so the two don't fight over
@@ -1303,6 +1343,24 @@ chrome.permissions?.onRemoved?.addListener(() => {
           ...state.settings.services,
           [id]: { ...serviceSettings(state.settings, id), enabled: false }
         };
+        changed = true;
+      }
+    }
+    if (changed) await setState(state);
+  }).catch(() => {});
+});
+
+// Chrome may close the popup when its permission prompt takes focus, so the
+// popup's own "turn it on" never runs. A grant only comes from that button (or
+// ⚙), so a service whose site was just granted is turned on here.
+chrome.permissions?.onAdded?.addListener(() => {
+  exclusive(async () => {
+    const state = await getState();
+    let changed = false;
+    for (const id of OPTIONAL_SERVICE_IDS) {
+      const settings = serviceSettings(state.settings, id);
+      if (!settings.enabled && (await hasSiteAccess(id))) {
+        state.settings.services = { ...state.settings.services, [id]: { ...settings, enabled: true } };
         changed = true;
       }
     }

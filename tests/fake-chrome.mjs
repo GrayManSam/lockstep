@@ -167,7 +167,8 @@ export function makeChrome() {
       async contains({ origins = [] }) {
         return origins.every((o) => chrome._granted.has(o));
       },
-      onRemoved: { addListener: (fn) => (events.onPermissionRemoved = fn) }
+      onRemoved: { addListener: (fn) => (events.onPermissionRemoved = fn) },
+      onAdded: { addListener: (fn) => (events.onPermissionAdded = fn) }
     }
   };
   return chrome;
