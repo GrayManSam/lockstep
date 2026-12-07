@@ -177,6 +177,8 @@ restarted, and Claude Code's browser tools reconnected by themselves. No
 - Lockstep follows a *change*. If the browser drifts off Claude Code's account
   (after Add account, or a switch by hand), the badge shows ≠ and the popup
   offers **Sync browser to Claude Code**.
+- While you're adding an account, following waits (up to 15 minutes) so it
+  can't wipe the login you're typing. Sync still works if you click it.
 - Switching in the browser doesn't move Claude Code unless you turn on the
   reverse setting above.
 
@@ -263,11 +265,13 @@ The tests use made-up accounts only. They cover:
 
 - saving a session and restoring it exactly (sameSite, host-only cookies, a
   renewed session cookie)
-- never saving a manual login over the wrong account
+- never saving a manual login over the wrong account, including a teammate's
+  login in the same Team
 - flagging expired sessions
 - the lock: on, off, wrong passphrase, changed passphrase
-- encrypted export and import
-- following cswap, the reverse switch and its loop guard
+- encrypted export and import, and refusing damaged or hostile backup files
+- following cswap, the reverse switch and its loop guard, a bridge that
+  drops mid-request, and a login in progress
 - the keyboard shortcut
 - that no cookie value reaches the console or crosses the bridge
 

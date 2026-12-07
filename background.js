@@ -59,7 +59,8 @@ import {
 
 const CHECK_KEY = "cas_check"; // { id, until }: watch for a /login redirect after a switch
 const GUARD_KEY = "cas_guard"; // { email, until }: a cswap switch we asked for ourselves
-const ADDING_KEY = "cas_adding"; // true while the Add-account flow waits for a login
+const ADDING_KEY = "cas_adding"; // { since } while the Add-account flow waits for a login
+const ADDING_PAUSE_MS = 15 * 60_000; // an abandoned add stops pausing the follow after this
 // Both strings predate the Lockstep name; changing them would break existing locks and backups.
 const VERIFIER = "claude-account-switcher";
 const BACKUP_FORMAT = "claude-account-switcher-backup";
@@ -199,14 +200,15 @@ async function updateBadge(stateArg) {
 
   // Is the browser behind cswap? Only meaningful while following is on.
   const { cswap } = bridgeConnected() ? await bridgeStatus() : {};
+  const loggedIn = await isLoggedIn();
   const behind =
-    state.settings.followCswap && cswap?.email && !sameEmail(active?.email, cswap.email)
+    state.settings.followCswap && cswap?.email && !(loggedIn && sameEmail(active?.email, cswap.email))
       ? cswap
       : null;
 
   let text = active ? initials(active) : "";
   let color = active?.color || "#6b6966";
-  if (adding && (await isLoggedIn())) {
+  if (adding && loggedIn) {
     text = "NEW";
     color = "#5fa87c";
   } else if (behind && locked) {
@@ -323,6 +325,7 @@ async function addCurrentAccount(label) {
   state.activeId = account.id;
   await setState(state);
   await chrome.storage.session.remove(ADDING_KEY);
+  if ((await bridgeStatus()).follow?.startsWith("Paused")) await patchBridgeStatus({ follow: null });
   return viewModel({ note: `Saved "${account.label}".` });
 }
 
@@ -398,7 +401,7 @@ async function startAddAccount() {
   await setState(state);
   // The login page we are about to open is not an expired session.
   await chrome.storage.session.remove(CHECK_KEY);
-  await chrome.storage.session.set({ [ADDING_KEY]: true });
+  await chrome.storage.session.set({ [ADDING_KEY]: { since: Date.now() } });
   await updateBadge(state);
   // Every other claude.ai tab still shows the old, now signed-out account:
   // reload them so none of them looks logged in while it isn't.
@@ -697,6 +700,13 @@ async function followCswapOnce(force) {
   const { cswap } = bridgeConnected() ? await bridgeStatus() : {};
   if (!cswap?.email) {
     if (force) throw new Error("cswap bridge is not connected, so Claude Code's account is unknown.");
+    return null;
+  }
+
+  // Mid Add-account the jar holds a login being typed; following now would wipe it.
+  const adding = (await chrome.storage.session.get(ADDING_KEY))[ADDING_KEY];
+  if (!force && adding && Date.now() - (adding.since || 0) < ADDING_PAUSE_MS) {
+    await patchBridgeStatus({ follow: "Paused while you add an account." });
     return null;
   }
 

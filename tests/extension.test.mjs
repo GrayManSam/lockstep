@@ -308,6 +308,32 @@ test("Sync explains an account with no saved session", async () => {
   await message(chrome, "disableLock", { passphrase: "badge test pass" });
 });
 
+test("a login in progress is not wiped by a cswap event; a logged-out browser is not in sync", async () => {
+  const port = chrome._port();
+  await message(chrome, "addAccount"); // jar cleared, waiting for a login
+  port._emit({ type: "active", number: 1, email: PEOPLE.A.email, orgUuid: PEOPLE.A.org });
+  await settle();
+  let v = await message(chrome, "getState");
+  assert.equal(live("sessionKey"), undefined, "nothing restored over the login page");
+  assert.match(v.bridge.follow, /Paused while you add/);
+  assert.equal(chrome._badge, "≠", "logged out is not in step with Claude Code");
+  const { syncLine } = await import("../lib/ui.js");
+  assert.match(syncLine(v).text, /Browser: logged out ⚠ not in sync/);
+
+  // An add abandoned long ago no longer holds the follow back.
+  await chrome.storage.session.set({ cas_adding: { since: Date.now() - 16 * 60_000 } });
+  port._emit({ type: "active", number: 2, email: PEOPLE.B.email, orgUuid: PEOPLE.B.org });
+  await settle();
+  await message(chrome, "getState");
+  assert.equal(live("sessionKey"), "SECRET-B2", "followed after the pause ran out");
+  await message(chrome, "addAccount");
+
+  // Sync still works on request, and ends the add.
+  v = await message(chrome, "followNow");
+  assert.equal(live("sessionKey"), "SECRET-B2", "Claude Code is on B now");
+  assert.match(syncLine(v).text, /✓$/);
+});
+
 test("a teammate's login in the same organization never overwrites the profile", async () => {
   await message(chrome, "setSettings", { settings: { followCswap: false } });
   await message(chrome, "switchTo", { id: ids.A });
