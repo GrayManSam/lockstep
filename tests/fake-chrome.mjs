@@ -156,7 +156,19 @@ export function makeChrome() {
       }
     },
 
-    commands: { onCommand: { addListener: (fn) => events.onCommand.push(fn) } }
+    commands: { onCommand: { addListener: (fn) => events.onCommand.push(fn) } },
+
+    /** Optional site access: chrome._grant(origins) stands in for the user saying yes. */
+    _granted: new Set(),
+    _grant(origins) {
+      origins.forEach((o) => chrome._granted.add(o));
+    },
+    permissions: {
+      async contains({ origins = [] }) {
+        return origins.every((o) => chrome._granted.has(o));
+      },
+      onRemoved: { addListener: (fn) => (events.onPermissionRemoved = fn) }
+    }
   };
   return chrome;
 }

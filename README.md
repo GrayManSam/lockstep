@@ -265,7 +265,7 @@ Plain Manifest V3 and vanilla JavaScript: there is no build step. Load the
 folder unpacked and reload it after a change.
 
 ```sh
-node --test tests/extension.test.mjs     # the service worker against a fake chrome.* API
+node --test tests/*.test.mjs            # the service worker against a fake chrome.* API
 python3 -m unittest discover -s tests    # the bridge against a fake cswap
 node tools/screenshots.mjs               # README screenshots, made-up accounts only
 tools/build.sh                           # tests, then dist/lockstep-<version>.zip

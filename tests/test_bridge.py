@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -11,6 +13,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 BRIDGE = ROOT / "bridge" / "cswap_bridge.py"
@@ -118,6 +121,8 @@ class BridgeProcessTest(unittest.TestCase):
         cswap.chmod(0o755)
         env = {
             "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp),  # keep the real ~/.codex, ~/.grok and firstchair out of it
+            "FIRSTCHAIR_BIN": "/nonexistent/firstchair",
             "CSWAP_BIN": str(cswap),
             "FAKE_STATE": str(self.state),
             "CAS_POLL_SECONDS": "0.5",
@@ -225,8 +230,337 @@ class BridgeProcessTest(unittest.TestCase):
         )
         hello = self.recv()
         self.assertFalse(hello["cswapFound"])
+        self.assertFalse(hello["firstchairFound"])
         self.send({"cmd": "switch", "email": "a@example.com", "reqId": 1})
-        self.assertFalse(self.recv()["ok"])
+        self.assertFalse(self.recv_until(lambda m: m.get("reqId") == 1)["ok"])
+
+
+# --------------------------------------------------------------- First Chair ---
+
+SECRET = "TOKEN-SECRET"
+
+
+def fake_jwt(payload: dict) -> str:
+    def seg(value: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+    return f"{seg({'alg': 'RS256'})}.{seg(payload)}.{SECRET}-SIGNATURE"
+
+
+def write_codex(home: Path, payload: dict) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "auth.json").write_text(json.dumps({
+        "OPENAI_API_KEY": SECRET,
+        "tokens": {"id_token": fake_jwt(payload), "access_token": SECRET,
+                   "refresh_token": SECRET, "account_id": "acct-1"},
+    }))
+
+
+def write_grok(home: Path, entries: dict) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "auth.json").write_text(json.dumps(entries))
+
+
+def grok_entry(email: str | None, created: str) -> dict:
+    entry = {"first_name": "Ada", "create_time": created, "key": SECRET, "refresh_token": SECRET}
+    if email:
+        entry["email"] = email
+    return entry
+
+
+# Prints synthetic First Chair JSON; FAKE_FC_MODE=garbage prints non-JSON.
+FAKE_FIRSTCHAIR = textwrap.dedent(
+    """\
+    #!/usr/bin/env python3
+    import json, os, sys
+    args = sys.argv[1:]
+    with open(os.environ["FAKE_FC_LOG"], "a") as log:
+        log.write(" ".join(args) + "\\n")
+    if "--refresh" in args:
+        sys.exit(9)
+    if os.environ.get("FAKE_FC_MODE") == "garbage":
+        print("Traceback: not json")
+        sys.exit(0)
+    if args == ["auth", "list"]:
+        print(json.dumps({"profiles": [
+            {"provider": "claude", "profile": "cswap-1"},
+            {"provider": "codex", "profile": "personal"},
+            {"provider": "codex", "profile": "work"},
+            {"provider": "grok", "profile": "side"},
+        ]}))
+    elif args == ["auth", "usage"]:
+        print(json.dumps({"window_seconds": 18000, "accounts": [
+            {"account": "codex", "status": "ready", "used_percent": 12, "tokens": 5},
+            {"account": "codex:personal", "status": "ready", "used_percent": 38,
+             "last_error": "TOKEN-SECRET"},
+            {"account": "codex:work", "status": "exhausted", "used_percent": 100},
+            {"account": "grok:side", "status": "Bad Status!", "used_percent": True},
+        ]}))
+    else:
+        sys.exit(2)
+    """
+)
+
+
+class CliParsingTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_jwt_payload_email(self) -> None:
+        self.assertEqual(cswap_bridge.jwt_email(fake_jwt({"email": "ada.tester@example.com"})),
+                         "ada.tester@example.com")
+        nested = fake_jwt({"https://api.openai.com/profile": {"email": "bo.sample@example.org"}})
+        self.assertEqual(cswap_bridge.jwt_email(nested), "bo.sample@example.org")
+        self.assertIsNone(cswap_bridge.jwt_email(fake_jwt({"email": "not an email"})))
+        self.assertIsNone(cswap_bridge.jwt_email(fake_jwt({"email": "a@" + "b" * 300})))
+        for bad in (None, 5, "", "onlyone", "a.!!!.c", "a.W10.c"):  # W10 is "[]"
+            self.assertIsNone(cswap_bridge.jwt_email(bad))
+
+    def test_codex_home(self) -> None:
+        home = self.root / "codex"
+        self.assertIsNone(cswap_bridge.codex_email(str(home)))  # missing
+        write_codex(home, {"email": "ada.tester@example.com"})
+        self.assertEqual(cswap_bridge.codex_email(str(home)), "ada.tester@example.com")
+        (home / "auth.json").write_text("{not json")
+        self.assertIsNone(cswap_bridge.codex_email(str(home)))
+        (home / "auth.json").write_text('{"tokens": "x"}')
+        self.assertIsNone(cswap_bridge.codex_email(str(home)))
+        (home / "auth.json").write_bytes(b"\xff\xfe")
+        self.assertIsNone(cswap_bridge.codex_email(str(home)))
+
+    def test_grok_picks_newest_with_email(self) -> None:
+        home = self.root / "grok"
+        write_grok(home, {
+            "https://auth.x.ai::1": grok_entry("old.tester@example.com", "2025-01-01T00:00:00Z"),
+            "https://auth.x.ai::2": grok_entry(None, "2027-01-01T00:00:00Z"),
+            "https://auth.x.ai::3": grok_entry("ada.tester@example.com", "2026-06-01T00:00:00Z"),
+            "https://auth.x.ai::4": "garbage",
+        })
+        self.assertEqual(cswap_bridge.grok_email(str(home)), "ada.tester@example.com")
+        write_grok(home, {"k": grok_entry("bo.sample@example.org", "")})
+        self.assertEqual(cswap_bridge.grok_email(str(home)), "bo.sample@example.org")
+        for garbage in ("[]", "null", "{", '{"k": {"email": 5}}'):
+            (home / "auth.json").write_text(garbage)
+            self.assertIsNone(cswap_bridge.grok_email(str(home)))
+
+    def test_list_and_usage_mapping(self) -> None:
+        profiles = cswap_bridge.profiles_from_list({"profiles": [
+            {"provider": "claude", "profile": "cswap-1"},
+            {"provider": "codex", "profile": "personal"},
+            {"provider": "codex", "profile": "../escape"},
+            {"provider": "grok", "profile": "side"},
+            {"provider": ["codex"], "profile": "x"},
+            "junk",
+        ]})
+        self.assertEqual(profiles, {"codex": ["personal"], "grok": ["side"]})
+        self.assertEqual(cswap_bridge.profiles_from_list("nope"), {"codex": [], "grok": []})
+        usage = cswap_bridge.usage_from_report({"accounts": [
+            {"account": "codex:personal", "status": "ready", "used_percent": 38, "tokens": 9},
+            {"account": "grok", "status": "x" * 99, "used_percent": "50"},
+            {"account": "grok:side", "status": "over_budget", "used_percent": 12.6},
+            {"account": "codex:nan", "status": "ready", "used_percent": float("nan")},
+            {"status": "ready"},
+        ]})
+        self.assertEqual(usage, {
+            "codex:personal": {"usedPercent": 38, "status": "ready"},
+            "grok": {"usedPercent": None, "status": None},
+            "grok:side": {"usedPercent": 13, "status": "over_budget"},
+            "codex:nan": {"usedPercent": None, "status": "ready"},
+        })
+
+    def test_snapshot_from_fake_homes(self) -> None:
+        state = self.root / "state"
+        write_codex(self.root / "codex", {"email": "ada.tester@example.com"})
+        write_codex(state / "firstchair/accounts/codex/personal",
+                    {"email": "bo.sample@example.org"})
+        env = {"CODEX_HOME": str(self.root / "codex"), "GROK_HOME": str(self.root / "nogrok"),
+               "XDG_STATE_HOME": str(state)}
+        outputs = {
+            ("auth", "list"): {"profiles": [{"provider": "codex", "profile": "personal"},
+                                            {"provider": "codex", "profile": "gone"}]},
+            ("auth", "usage"): {"accounts": [{"account": "codex:personal", "status": "ready",
+                                              "used_percent": 38}]},
+        }
+        calls: list[tuple] = []
+
+        def fake_run(_bin: str, *args: str, timeout: float = 20) -> object:
+            calls.append(args)
+            return outputs[args]
+
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(cswap_bridge, "run_firstchair", fake_run):
+            bridge = cswap_bridge.Bridge(None, 1, "/fake/firstchair")
+            bridge.refresh_firstchair()
+            bridge.refresh_firstchair()  # cached: no second run inside a minute
+            chatgpt = bridge.cli_snapshot("chatgpt")
+            grok = bridge.cli_snapshot("grok")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(chatgpt, {
+            "service": "chatgpt", "found": True,
+            "active": {"email": "ada.tester@example.com"},
+            "profiles": [
+                {"profile": "personal", "email": "bo.sample@example.org",
+                 "usedPercent": 38, "status": "ready"},
+                {"profile": "gone", "email": None, "usedPercent": None, "status": None},
+            ],
+        })
+        self.assertEqual(grok, {"service": "grok", "found": True, "active": None, "profiles": []})
+
+    def test_firstchair_failure_reported_once(self) -> None:
+        sent: list[dict] = []
+
+        def broken(*_a: object, **_k: object) -> object:
+            raise RuntimeError("firstchair auth list printed no JSON")
+
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "x"),
+                                          "GROK_HOME": str(self.root / "y")}), \
+                mock.patch.object(cswap_bridge, "run_firstchair", broken), \
+                mock.patch.object(cswap_bridge, "send", lambda m, stream=None: sent.append(m)):
+            bridge = cswap_bridge.Bridge(None, 1, "/fake/firstchair")
+            for _ in range(3):
+                bridge.refresh_firstchair(force=True)
+            bridge.publish_cli()
+            bridge.publish_cli()
+        self.assertEqual([m["type"] for m in sent], ["error", "cli", "cli"])
+        self.assertTrue(all(m.get("profiles", []) == [] for m in sent))
+
+
+class CliProcessTest(unittest.TestCase):
+    """The real bridge process, with fake CLI homes and a fake firstchair."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.codex = self.root / "codex"
+        self.log = self.root / "fc.log"
+        state = self.root / "state"
+        write_codex(self.codex, {"email": "ada.tester@example.com"})
+        write_codex(state / "firstchair/accounts/codex/personal",
+                    {"https://api.openai.com/profile": {"email": "bo.sample@example.org"}})
+        write_grok(state / "firstchair/accounts/grok/side",
+                   {"https://auth.x.ai::9": grok_entry("cy.example@example.net", "2026-01-01")})
+        (state / "firstchair/accounts/codex/work").mkdir(parents=True)
+        (state / "firstchair/accounts/codex/work/auth.json").write_text("garbage")
+        firstchair = self.root / "firstchair"
+        firstchair.write_text(FAKE_FIRSTCHAIR)
+        firstchair.chmod(0o755)
+        self.env = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(self.root),
+            "CSWAP_BIN": "/nonexistent/cswap",
+            "FIRSTCHAIR_BIN": str(firstchair),
+            "CODEX_HOME": str(self.codex),
+            "GROK_HOME": str(self.root / "no-grok"),
+            "XDG_STATE_HOME": str(state),
+            "FAKE_FC_LOG": str(self.log),
+            "CAS_POLL_SECONDS": "0.5",
+        }
+        self.raw: list[bytes] = []
+        self.proc: subprocess.Popen | None = None
+
+    def start(self, **extra: str) -> None:
+        self.proc = subprocess.Popen(
+            [sys.executable, "-I", str(BRIDGE)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env={**self.env, **extra},
+        )
+
+    def tearDown(self) -> None:
+        if self.proc:
+            if self.proc.poll() is None:
+                self.proc.kill()
+            self.proc.wait()
+            self.proc.stdin.close()
+            self.proc.stdout.close()
+        self.tmp.cleanup()
+
+    recv = BridgeProcessTest.recv
+    recv_until = BridgeProcessTest.recv_until
+    send = BridgeProcessTest.send
+
+    def test_cli_session(self) -> None:
+        self.start()
+        hello = self.recv()
+        self.assertEqual(hello["version"], "0.2.0")
+        self.assertFalse(hello["cswapFound"])
+        self.assertTrue(hello["firstchairFound"])
+
+        chatgpt = self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "chatgpt")
+        self.assertTrue(chatgpt["found"])
+        self.assertEqual(chatgpt["active"], {"email": "ada.tester@example.com"})
+        self.assertEqual(chatgpt["profiles"], [
+            {"profile": "personal", "email": "bo.sample@example.org",
+             "usedPercent": 38, "status": "ready"},
+            {"profile": "work", "email": None, "usedPercent": 100, "status": "exhausted"},
+        ])
+        grok = self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "grok")
+        self.assertIsNone(grok["active"])
+        self.assertEqual(grok["profiles"], [
+            {"profile": "side", "email": "cy.example@example.net",
+             "usedPercent": None, "status": None},
+        ])
+
+        # `codex login` as someone else: the bridge notices on its next poll.
+        write_codex(self.codex, {"email": "dee.sample@example.com"})
+        moved = self.recv_until(lambda m: m["type"] == "cli")
+        self.assertEqual(moved["service"], "chatgpt")
+        self.assertEqual(moved["active"], {"email": "dee.sample@example.com"})
+
+        self.send({"cmd": "cli", "service": "chatgpt", "reqId": 4})
+        result = self.recv_until(lambda m: m.get("reqId") == 4)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["cmd"], "cli")
+        self.assertEqual(result["service"], "chatgpt")
+        self.assertEqual(result["active"], {"email": "dee.sample@example.com"})
+        self.assertEqual(len(result["profiles"]), 2)
+
+        for bad in ("claude", "codex", None, ["grok"]):
+            self.send({"cmd": "cli", "service": bad, "reqId": 5})
+            self.assertFalse(self.recv_until(lambda m: m.get("reqId") == 5)["ok"])
+
+        # cswap commands still answer as before when cswap is missing.
+        self.send({"cmd": "status", "reqId": 6})
+        self.assertFalse(self.recv_until(lambda m: m.get("reqId") == 6)["ok"])
+
+        everything = b"".join(self.raw)
+        self.assertNotIn(SECRET.encode(), everything, "a token crossed the bridge")
+        self.assertNotIn(b"TOKEN", everything)
+        self.assertNotIn(b"first_name", everything)
+        self.assertNotIn(b"tokens", everything)
+        calls = self.log.read_text().splitlines()
+        self.assertEqual(calls, ["auth list", "auth usage"], "firstchair ran too often")
+
+    def test_firstchair_prints_garbage(self) -> None:
+        self.start(FAKE_FC_MODE="garbage")
+        self.assertTrue(self.recv()["firstchairFound"])
+        error = self.recv()
+        self.assertEqual(error["type"], "error")
+        self.assertIn("no JSON", error["message"])
+        chatgpt = self.recv()
+        self.assertEqual(chatgpt["type"], "cli")
+        self.assertEqual(chatgpt["active"], {"email": "ada.tester@example.com"})
+        self.assertEqual(chatgpt["profiles"], [])
+        self.assertEqual(self.recv()["service"], "grok")
+        self.send({"cmd": "cli", "service": "grok", "reqId": 1})
+        result = self.recv()  # no repeated error, no repeated cli message
+        self.assertEqual(result.get("reqId"), 1)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["profiles"], [])
+
+    def test_no_firstchair_no_homes(self) -> None:
+        self.start(FIRSTCHAIR_BIN="/nonexistent/firstchair", CODEX_HOME=str(self.root / "none"))
+        self.assertFalse(self.recv()["firstchairFound"])
+        for service in ("chatgpt", "grok"):
+            msg = self.recv()
+            self.assertEqual(msg, {"type": "cli", "service": service, "found": False,
+                                   "active": None, "profiles": []})
+        self.send({"cmd": "cli", "service": "grok", "reqId": 2})
+        self.assertTrue(self.recv_until(lambda m: m.get("reqId") == 2)["ok"])
 
 
 if __name__ == "__main__":

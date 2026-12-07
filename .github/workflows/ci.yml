@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Extension (service worker against a fake chrome.* API)
-        run: node --test tests/extension.test.mjs
+        run: node --test tests/extension.test.mjs tests/services.test.mjs
       - name: cswap bridge (against a fake cswap)
         run: python -m unittest discover -s tests -v
       - name: Syntax

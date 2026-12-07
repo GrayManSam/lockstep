@@ -1,0 +1,280 @@
+/* ChatGPT and Grok tabs, end to end against the fake chrome APIs. Run: node --test tests/*.test.mjs */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { makeChrome, message } from "./fake-chrome.mjs";
+import { SERVICES } from "../lib/services.js";
+
+const chrome = makeChrome();
+globalThis.chrome = chrome;
+
+// Synthetic people only.
+const PEOPLE = {
+  C: { email: "cleo.sample@example.com", name: "Cleo Sample", ws: "ws-cccc" },
+  D: { email: "dev.tester@example.org", name: "Dev Tester", ws: "ws-dddd" },
+  G: { email: "gus.example@example.net", name: "Gus" },
+  H: { email: "hal.example@example.net", name: "Hal" },
+  K: { email: "kim.claude@example.com", name: "Kim Claude", org: "org-kkkk" }
+};
+const SECRETS = ["GPT-C-0", "GPT-C-1", "GPT-D-0", "GPT-D-1", "GROK-G", "GROK-H", "CLAUDE-K", "ACCESS-TOKEN"];
+
+const jarValue = (name, domain) =>
+  [...chrome._jar.values()].find((c) => c.name === name && (!domain || c.domain === domain))?.value;
+
+// Each site answers "who is this?" from whichever login cookie is live.
+globalThis.fetch = async (url) => {
+  const u = String(url);
+  const reply = (body) => ({ ok: true, text: async () => JSON.stringify(body), json: async () => body });
+  if (u.startsWith("https://chatgpt.com/api/auth/session")) {
+    const who = PEOPLE[jarValue("__Secure-next-auth.session-token.0")?.match(/GPT-([CD])/)?.[1]];
+    // The real endpoint also returns an access token: it must never be stored.
+    return who ? reply({ user: who, accessToken: "ACCESS-TOKEN" }) : reply({});
+  }
+  if (u.startsWith("https://grok.com/rest/auth/get-user")) {
+    const who = PEOPLE[jarValue("sso", ".grok.com")?.match(/GROK-([GH])/)?.[1]];
+    return who ? reply({ email: who.email, givenName: who.name }) : { ok: false, text: async () => "" };
+  }
+  if (u.startsWith("https://claude.ai/")) {
+    const who = jarValue("sessionKey") ? PEOPLE.K : null;
+    return who
+      ? reply({ account: { email_address: who.email, full_name: who.name } })
+      : { ok: false, text: async () => "" };
+  }
+  return { ok: false, text: async () => "" };
+};
+
+const logged = [];
+for (const level of ["log", "info", "warn", "error", "debug"]) {
+  const orig = console[level];
+  console[level] = (...args) => {
+    logged.push(args.map(String).join(" "));
+    if (process.env.CAS_TEST_VERBOSE) orig(...args);
+  };
+}
+
+function gptLogin(who, n = 1) {
+  chrome._setLive("__Secure-next-auth.session-token.0", `GPT-${who}-0-${n}`, ".chatgpt.com");
+  chrome._setLive("__Secure-next-auth.session-token.1", `GPT-${who}-1-${n}`, ".chatgpt.com");
+  chrome._setLive("_account", PEOPLE[who].ws, "chatgpt.com", { httpOnly: false });
+  chrome._setLive("oai-did", `did-${who}`, ".openai.com");
+}
+function grokLogin(who) {
+  chrome._setLive("sso", `GROK-${who}`, ".grok.com");
+  chrome._setLive("sso-rw", `GROK-${who}-rw`, ".grok.com");
+  chrome._setLive("sso", `GROK-${who}-x`, ".x.ai");
+  chrome._setLive("WorkosCursorSessionToken", `GROK-${who}-build`, "grok.com"); // Grok Build web
+}
+const stored = () => JSON.stringify(chrome.storage.local.data);
+await import("../background.js");
+const ids = {};
+const turnOn = (svc, extra = {}) =>
+  message(chrome, "setSettings", { settings: { services: { [svc]: { enabled: true, ...extra } } } });
+
+test("ChatGPT and Grok stay off until Chrome grants their site", async () => {
+  chrome._setLive("sessionKey", "CLAUDE-K");
+  chrome._setLive("cf_clearance", "CF", ".chatgpt.com");
+  let v = await message(chrome, "getState");
+  assert.deepEqual(Object.keys(v.live), ["claude"], "only Claude is read");
+  assert.equal(v.state.services.chatgpt.settings.enabled, false);
+  await assert.rejects(message(chrome, "addCurrent", { service: "chatgpt" }), /Turn on the ChatGPT tab/);
+  await assert.rejects(turnOn("chatgpt"), /has not given Lockstep access to chatgpt.com/);
+  await assert.rejects(message(chrome, "addCurrent", { service: "bing" }), /Unknown service/);
+
+  chrome._grant(SERVICES.chatgpt.origins);
+  v = await turnOn("chatgpt");
+  assert.equal(v.state.services.chatgpt.settings.enabled, true);
+  assert.deepEqual(v.state.services.chatgpt.settings.exclude, ["cf_clearance", "__cf_bm", "_cfuvid"]);
+  assert.deepEqual(Object.keys(v.live), ["claude", "chatgpt"]);
+  assert.equal(v.live.chatgpt.loggedIn, false);
+});
+
+test("saves a ChatGPT login, split session token and all, and leaves Claude alone", async () => {
+  await message(chrome, "addCurrent", { label: "" }); // Claude, for contrast
+  gptLogin("C");
+  let v = await message(chrome, "getState");
+  assert.equal(v.live.chatgpt.liveUnsaved, true);
+  v = await message(chrome, "addCurrent", { service: "chatgpt", label: "" });
+  const [c] = v.state.services.chatgpt.accounts;
+  assert.equal(c.email, PEOPLE.C.email);
+  assert.equal(c.label, PEOPLE.C.name);
+  assert.equal(c.orgUuid, PEOPLE.C.ws, "the workspace cookie is recorded");
+  assert.equal(c.cookieCount, 4, "chatgpt.com and openai.com cookies, not cf_clearance");
+  assert.equal(v.state.accounts.length, 1, "Claude's list is separate");
+  assert.equal(v.state.accounts[0].email, PEOPLE.K.email);
+  assert.ok(!stored().includes("ACCESS-TOKEN"), "the session endpoint's token is never kept");
+  ids.C = c.id;
+});
+
+test("Add account for ChatGPT clears only ChatGPT's jar and auto-saves the next login", async () => {
+  const v = await message(chrome, "addAccount", { service: "chatgpt" });
+  assert.equal(v.addingService, "chatgpt");
+  assert.equal(v.adding, false, "Claude is not adding");
+  assert.equal(chrome._calls.tabsUpdated.at(-1).url, "https://chatgpt.com/auth/login");
+  assert.equal(jarValue("__Secure-next-auth.session-token.0"), undefined);
+  assert.equal(jarValue("cf_clearance", ".chatgpt.com"), "CF", "Cloudflare stays");
+  assert.equal(jarValue("sessionKey"), "CLAUDE-K", "Claude is untouched");
+
+  gptLogin("D");
+  await new Promise((r) => setTimeout(r, 3300));
+  const after = await message(chrome, "getState");
+  assert.equal(after.state.services.chatgpt.accounts.length, 2);
+  assert.equal(after.addingService, null);
+  ids.D = after.state.services.chatgpt.accounts.find((a) => a.email === PEOPLE.D.email).id;
+});
+
+test("switching ChatGPT accounts swaps every chunk and never touches claude.ai", async () => {
+  gptLogin("D", 2); // chatgpt.com rotated D's token
+  const reloads = chrome._calls.management.length;
+  let v = await message(chrome, "switchTo", { service: "chatgpt", id: ids.C });
+  assert.equal(v.state.services.chatgpt.activeId, ids.C);
+  assert.equal(jarValue("__Secure-next-auth.session-token.0"), "GPT-C-0-1");
+  assert.equal(jarValue("__Secure-next-auth.session-token.1"), "GPT-C-1-1");
+  assert.equal(jarValue("oai-did"), "did-C");
+  assert.equal(jarValue("sessionKey"), "CLAUDE-K");
+  assert.equal(chrome._calls.management.length, reloads, "Claude in Chrome is not restarted");
+
+  v = await message(chrome, "switchTo", { service: "chatgpt", id: ids.D });
+  assert.equal(jarValue("__Secure-next-auth.session-token.0"), "GPT-D-0-2", "the rotated token was kept");
+  assert.equal(v.live.chatgpt.liveUnsaved, false);
+});
+
+test("Grok: grok.com, x.ai and Grok Build web cookies travel together", async () => {
+  chrome._grant(SERVICES.grok.origins);
+  await turnOn("grok");
+  grokLogin("G");
+  let v = await message(chrome, "addCurrent", { service: "grok", label: "Grok main" });
+  const [g] = v.state.services.grok.accounts;
+  assert.equal(g.label, "Grok main");
+  assert.equal(g.email, PEOPLE.G.email);
+  ids.G = g.id;
+
+  await message(chrome, "addAccount", { service: "grok" });
+  assert.equal(chrome._calls.tabsUpdated.at(-1).url, SERVICES.grok.login);
+  assert.equal(jarValue("sso", ".x.ai"), undefined, "x.ai sign-in cleared too");
+  grokLogin("H");
+  v = await message(chrome, "addCurrent", { service: "grok", label: "" });
+  ids.H = v.state.services.grok.accounts.find((a) => a.email === PEOPLE.H.email).id;
+
+  await message(chrome, "switchTo", { service: "grok", id: ids.G });
+  assert.equal(jarValue("sso", ".grok.com"), "GROK-G");
+  assert.equal(jarValue("sso", ".x.ai"), "GROK-G-x");
+  assert.equal(jarValue("WorkosCursorSessionToken"), "GROK-G-build");
+  assert.equal(jarValue("__Secure-next-auth.session-token.0"), "GPT-D-0-2", "ChatGPT untouched");
+});
+
+test("a Grok login whose email can't be read is still saved, and found again by its cookie", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) =>
+    String(url).includes("grok.com") || String(url).includes("x.ai")
+      ? { ok: false, text: async () => "" }
+      : realFetch(url);
+  try {
+    await message(chrome, "addAccount", { service: "grok" });
+    chrome._setLive("sso", "GROK-Z", ".grok.com");
+    let v = await message(chrome, "addCurrent", { service: "grok", label: "" });
+    const z = v.state.services.grok.accounts.at(-1);
+    assert.equal(z.label, "Grok 3");
+    assert.equal(z.email, null);
+    v = await message(chrome, "addCurrent", { service: "grok", label: "Renamed" });
+    assert.equal(v.state.services.grok.accounts.length, 3, "same session: updated, not duplicated");
+    assert.equal(v.state.services.grok.accounts.at(-1).label, "Renamed");
+    await message(chrome, "remove", { service: "grok", id: z.id });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("each service guards its own login cookies from the exclusion list", async () => {
+  for (const exclude of [["__Secure-next-auth.*"], ["*"], ["_account"]]) {
+    await assert.rejects(turnOn("chatgpt", { exclude }), /can't be excluded/);
+  }
+  await assert.rejects(turnOn("grok", { exclude: ["ss*"] }), /can't be excluded/);
+  const v = await turnOn("grok", { exclude: ["cf_*"] });
+  assert.deepEqual(v.state.services.grok.settings.exclude, ["cf_*"]);
+});
+
+test("logging out on chatgpt.com flags that account only", async () => {
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.C });
+  for (const [k, c] of chrome._jar) {
+    if (c.name.startsWith("__Secure-next-auth.session-token")) {
+      chrome._jar.delete(k);
+      chrome._events.onCookie.forEach((fn) => fn({ cookie: c, removed: true, cause: "expired_overwrite" }));
+    }
+  }
+  await new Promise((r) => setTimeout(r, 650));
+  const v = await message(chrome, "getState");
+  assert.equal(v.state.services.chatgpt.accounts.find((a) => a.id === ids.C).needsRelogin, true);
+  assert.ok(!v.state.accounts[0].needsRelogin, "Claude is not flagged");
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.D });
+});
+
+test("the bridge's First Chair report: follow Codex's sign-in only when asked, keep names and emails only", async () => {
+  chrome._nativeAvailable = true;
+  await message(chrome, "setSettings", { settings: { bridgeEnabled: true } });
+  const port = chrome._port();
+  port._emit({ type: "hello", version: "0.2.0", cswapFound: true, firstchairFound: true });
+  port._emit({
+    type: "cli",
+    service: "chatgpt",
+    found: true,
+    active: { email: PEOPLE.C.email, token: "ACCESS-TOKEN" },
+    profiles: [{ profile: "personal", email: PEOPLE.C.email, usedPercent: 38, status: "ready", key: "ACCESS-TOKEN" }]
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  let v = await message(chrome, "getState");
+  assert.equal(v.state.services.chatgpt.activeId, ids.D, "follow is off by default for ChatGPT");
+  assert.deepEqual(v.bridge.cli.chatgpt.profiles, [
+    { profile: "personal", email: PEOPLE.C.email, usedPercent: 38, status: "ready" }
+  ]);
+  assert.ok(!JSON.stringify(await chrome.storage.session.get(null)).includes("ACCESS-TOKEN"));
+
+  await turnOn("chatgpt", { follow: true });
+  port._emit({ type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.D.email }, profiles: [] });
+  port._emit({ type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.C.email }, profiles: [] });
+  await new Promise((r) => setTimeout(r, 60));
+  v = await message(chrome, "getState");
+  assert.equal(v.state.services.chatgpt.activeId, ids.C, "the browser followed Codex");
+  assert.equal(jarValue("__Secure-next-auth.session-token.0"), "GPT-C-0-1");
+
+  port._emit({ type: "cli", service: "grok", found: true, active: { email: "nobody@example.net" }, profiles: [] });
+  await turnOn("grok", { follow: true });
+  await assert.rejects(message(chrome, "followNow", { service: "grok" }), /No browser session saved for nobody/);
+  port._emit({ type: "error", message: "firstchair failed: boom" });
+  await new Promise((r) => setTimeout(r, 20));
+  v = await message(chrome, "getState");
+  assert.equal(v.bridge.error, null, "First Chair trouble is not a cswap error");
+  assert.match(v.bridge.cliError, /firstchair failed/);
+});
+
+test("lock, backup and handover carry every service", async () => {
+  await message(chrome, "enableLock", { passphrase: "services pass 1" });
+  for (const s of SECRETS) assert.ok(!stored().includes(s), `${s} encrypted at rest`);
+  const { file } = await message(chrome, "exportBackup", { passphrase: "backup pass 456" });
+  await message(chrome, "remove", { service: "grok", id: ids.H });
+  const v = await message(chrome, "importBackup", { text: file, passphrase: "backup pass 456" });
+  assert.match(v.note, /1 new, 4 updated/);
+  assert.equal(v.state.services.grok.accounts.length, 2);
+  assert.equal(v.state.services.chatgpt.accounts.length, 2);
+  assert.equal(v.state.accounts.length, 1);
+
+  // Another Lockstep copy counts all of them.
+  const reply = await new Promise((resolve) =>
+    chrome._events.onExternal({ type: "lockstep:count" }, { id: "edkkekeommhnneecpbpmkbegggemifmb" }, resolve)
+  );
+  assert.equal(reply.count, 5);
+});
+
+test("taking the site permission away turns that tab off", async () => {
+  chrome._granted.delete(SERVICES.grok.origins[0]);
+  chrome._events.onPermissionRemoved();
+  await new Promise((r) => setTimeout(r, 20));
+  const v = await message(chrome, "getState");
+  assert.equal(v.state.services.grok.settings.enabled, false);
+  assert.equal(v.state.services.grok.accounts.length, 2, "its saved accounts are kept");
+  assert.ok(!("grok" in v.live));
+});
+
+test("no cookie value ever reached the console", () => {
+  const all = logged.join("\n");
+  for (const s of SECRETS) assert.ok(!all.includes(s), `${s} leaked to the console`);
+});

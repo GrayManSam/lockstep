@@ -1,4 +1,4 @@
-/* End-to-end tests of background.js against the fake chrome APIs. Run: node --test tests/ */
+/* End-to-end tests of background.js against the fake chrome APIs. Run: node --test tests/*.test.mjs */
 
 import assert from "node:assert/strict";
 import { test } from "node:test";

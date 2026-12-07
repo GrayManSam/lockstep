@@ -3,19 +3,31 @@
 
 The browser starts this process when the extension connects. It tells the
 extension which account cswap (realiti4/claude-swap) has active, and runs
-`cswap switch <email>` when the extension asks.
+`cswap switch <email>` when the extension asks. It also reads First Chair
+(`firstchair`) and the default Codex and Grok CLI sign-ins, so the ChatGPT and
+Grok tabs can follow the CLI.
 
 Only account metadata crosses the bridge: slot numbers, emails, organization
-ids and names, and switch results. Tokens, credentials and usage figures are
-dropped here, before anything is written to the browser.
+ids and names, profile names, usage percent and status, and switch results.
+Tokens and credentials are dropped here, before anything is written to the
+browser. Auth files are read only for the email in them.
 
 Protocol (both directions): a 4-byte native-endian length, then UTF-8 JSON.
 
 Host -> extension
-  {"type": "hello", "version": "...", "cswapFound": true}
+  {"type": "hello", "version": "...", "cswapFound": true, "firstchairFound": true}
   {"type": "active", "number": 5, "email": "...", "orgUuid": "...", "orgName": "..."}
   {"type": "accounts", "accounts": [{number, email, orgUuid, orgName, disabled}]}
   {"type": "error", "message": "..."}
+  {"type": "cli", "service": "chatgpt"|"grok", "found": true,
+   "active": {"email": "..."} | null,
+   "profiles": [{"profile": "personal", "email": "..."|null,
+                 "usedPercent": 38|null, "status": "ready"|null}]}
+      Sent for each service after hello (and after the cswap messages), then
+      again whenever it changes. "found" is true when firstchair or the
+      service's default CLI home exists. "active" is the default CLI sign-in
+      ($CODEX_HOME or ~/.codex for chatgpt, $GROK_HOME or ~/.grok for grok).
+      firstchair runs at most once a minute, never with --refresh.
   {"type": "result", "reqId": 1, "ok": true, ...}
 
 Extension -> host
@@ -23,13 +35,20 @@ Extension -> host
   {"cmd": "list", "reqId": n}
   {"cmd": "switch", "email": "...", "reqId": n}
   {"cmd": "browser", "email": "..."}   (informational: the browser is now on this account)
+  {"cmd": "cli", "service": "chatgpt"|"grok", "reqId": n}
+      -> {"type": "result", "reqId": n, "cmd": "cli", "ok": true,
+          "service": ..., "active": ..., "profiles": [...]}
+         (an unknown service gives ok: false)
 
-Environment: CSWAP_BIN (path to cswap), CAS_POLL_SECONDS (default 2.5).
+Environment: CSWAP_BIN (path to cswap), FIRSTCHAIR_BIN (path to firstchair),
+CODEX_HOME, GROK_HOME, XDG_STATE_HOME, CAS_POLL_SECONDS (default 2.5).
 """
 
 from __future__ import annotations
 
+import base64
 import json
+import math
 import os
 import re
 import shutil
@@ -37,11 +56,20 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 from typing import Any, BinaryIO
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 MAX_INBOUND = 64 * 1024  # the extension only ever sends small commands
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+$")
+MAX_EMAIL = 254
+MAX_AUTH_FILE = 1024 * 1024  # auth.json is a few KB; refuse anything absurd
+FIRSTCHAIR_INTERVAL = 60.0  # seconds between firstchair runs
+# Lockstep service -> First Chair provider, and the provider's home variable.
+SERVICES = {"chatgpt": "codex", "grok": "grok"}
+HOME_VARIABLE = {"codex": ("CODEX_HOME", "~/.codex"), "grok": ("GROK_HOME", "~/.grok")}
+PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")  # as First Chair allows
+STATUS_RE = re.compile(r"[a-z_]{1,32}")
 
 _write_lock = threading.Lock()
 
@@ -148,17 +176,260 @@ def accounts_from_list(data: Any) -> list[dict[str, Any]]:
     return [a for a in (pick_account(x) for x in data["accounts"]) if a.get("email")]
 
 
+# -------------------------------------------------------------- first chair ---
+
+
+def find_firstchair() -> str | None:
+    env = os.environ.get("FIRSTCHAIR_BIN")
+    if env and os.path.isfile(env):
+        return env
+    found = shutil.which("firstchair")
+    if found:
+        return found
+    for candidate in (
+        os.path.expanduser("~/.local/bin/firstchair"),
+        "/opt/homebrew/bin/firstchair",
+        "/usr/local/bin/firstchair",
+        os.path.expanduser("~/AppData/Roaming/Python/Scripts/firstchair.exe"),
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def run_firstchair(firstchair: str, *args: str, timeout: float = 20) -> Any:
+    """Runs firstchair; returns its parsed JSON, or raises RuntimeError."""
+    proc = subprocess.run(
+        [firstchair, *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        stdin=subprocess.DEVNULL,
+    )
+    if proc.returncode != 0:
+        tail = proc.stderr.strip()[-300:]
+        raise RuntimeError(tail or f"firstchair {' '.join(args)} exited {proc.returncode}")
+    try:
+        return json.loads(proc.stdout)
+    except (ValueError, RecursionError):
+        raise RuntimeError(f"firstchair {' '.join(args)} printed no JSON") from None
+
+
+def clean_email(value: Any) -> str | None:
+    if isinstance(value, str) and len(value) <= MAX_EMAIL and EMAIL_RE.match(value):
+        return value
+    return None
+
+
+def default_home(provider: str) -> str:
+    variable, fallback = HOME_VARIABLE[provider]
+    return os.environ.get(variable) or os.path.expanduser(fallback)
+
+
+def profile_home(provider: str, profile: str) -> str | None:
+    if not PROFILE_NAME.fullmatch(profile):
+        return None
+    state = os.environ.get("XDG_STATE_HOME") or ""
+    if not os.path.isabs(state):
+        state = os.path.expanduser("~/.local/state")
+    return os.path.join(state, "firstchair", "accounts", provider, profile)
+
+
+def _read_json(path: str) -> Any:
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(MAX_AUTH_FILE + 1)
+        if len(raw) > MAX_AUTH_FILE:
+            return None
+        return json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def jwt_email(token: Any) -> str | None:
+    """The email claim of a JWT. Only the payload is decoded; nothing is verified."""
+    if not isinstance(token, str):
+        return None
+    parts = token.split(".")
+    if len(parts) < 2:
+        return None
+    segment = parts[1]
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+    except (ValueError, RecursionError):  # binascii.Error and bad UTF-8 are ValueErrors
+        return None
+    if not isinstance(payload, dict):
+        return None
+    email = clean_email(payload.get("email"))
+    profile = payload.get("https://api.openai.com/profile")
+    if not email and isinstance(profile, dict):
+        email = clean_email(profile.get("email"))
+    return email
+
+
+def codex_email(home: str) -> str | None:
+    data = _read_json(os.path.join(home, "auth.json"))
+    tokens = data.get("tokens") if isinstance(data, dict) else None
+    return jwt_email(tokens.get("id_token")) if isinstance(tokens, dict) else None
+
+
+def grok_email(home: str) -> str | None:
+    """The newest sign-in with an email in Grok's auth.json, keyed by "<issuer>::<id>"."""
+    data = _read_json(os.path.join(home, "auth.json"))
+    if not isinstance(data, dict):
+        return None
+    best: tuple[str, str] | None = None
+    for entry in data.values():
+        if not isinstance(entry, dict):
+            continue
+        email = clean_email(entry.get("email"))
+        if not email:
+            continue
+        created = entry.get("create_time")
+        stamp = str(created) if isinstance(created, (str, int, float)) else ""
+        if best is None or stamp > best[0]:
+            best = (stamp, email)
+    return best[1] if best else None
+
+
+def home_email(provider: str, home: str) -> str | None:
+    return codex_email(home) if provider == "codex" else grok_email(home)
+
+
+def profiles_from_list(data: Any) -> dict[str, list[str]]:
+    """Profile names per provider from `firstchair auth list` (claude slots are cswap's)."""
+    out: dict[str, list[str]] = {provider: [] for provider in HOME_VARIABLE}
+    items = data.get("profiles") if isinstance(data, dict) else None
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        provider, profile = item.get("provider"), item.get("profile")
+        if (
+            isinstance(provider, str) and provider in out
+            and isinstance(profile, str) and PROFILE_NAME.fullmatch(profile)
+            and profile not in out[provider]
+        ):
+            out[provider].append(profile)
+    return out
+
+
+def usage_from_report(data: Any) -> dict[str, dict[str, Any]]:
+    """usedPercent and status per account key ("codex", "codex:personal") from `auth usage`."""
+    out: dict[str, dict[str, Any]] = {}
+    items = data.get("accounts") if isinstance(data, dict) else None
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("account"), str):
+            continue
+        percent = item.get("used_percent")
+        if (
+            isinstance(percent, bool)
+            or not isinstance(percent, (int, float))
+            or not math.isfinite(percent)
+        ):
+            percent = None
+        else:
+            percent = round(min(max(percent, 0), 1000))
+        status = item.get("status")
+        out[item["account"][:80]] = {
+            "usedPercent": percent,
+            "status": status if isinstance(status, str) and STATUS_RE.fullmatch(status) else None,
+        }
+    return out
+
+
 # ------------------------------------------------------------------ bridge ---
 
 
 class Bridge:
-    def __init__(self, cswap: str | None, poll_seconds: float) -> None:
+    def __init__(
+        self, cswap: str | None, poll_seconds: float, firstchair: str | None = None
+    ) -> None:
         self.cswap = cswap
+        self.firstchair = firstchair
         self.poll_seconds = poll_seconds
         self.last_key: tuple[Any, ...] | None = None
         self.browser_email: str | None = None
         self.last_error: str | None = None
         self.stop = threading.Event()
+        # First Chair: cached output, refreshed at most every FIRSTCHAIR_INTERVAL.
+        self._fc_lock = threading.Lock()
+        self._fc_at: float | None = None
+        self._fc_profiles: dict[str, list[str]] = {p: [] for p in HOME_VARIABLE}
+        self._fc_usage: dict[str, dict[str, Any]] = {}
+        self._fc_error: str | None = None
+        self._cli_sent: dict[str, str] = {}
+
+    # ---- First Chair and the default CLI sign-ins
+
+    def refresh_firstchair(self, force: bool = False) -> None:
+        """Runs firstchair if the cache is stale. A failure empties the profiles."""
+        if not self.firstchair:
+            return
+        with self._fc_lock:
+            now = time.monotonic()
+            if not force and self._fc_at is not None and now - self._fc_at < FIRSTCHAIR_INTERVAL:
+                return
+            self._fc_at = now
+            try:
+                profiles = profiles_from_list(run_firstchair(self.firstchair, "auth", "list"))
+                usage = usage_from_report(run_firstchair(self.firstchair, "auth", "usage"))
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+                self._fc_profiles = {p: [] for p in HOME_VARIABLE}
+                self._fc_usage = {}
+                message = f"firstchair failed: {exc}"
+                if message != self._fc_error:  # once per distinct failure
+                    self._fc_error = message
+                    send({"type": "error", "message": message})
+                return
+            self._fc_error = None
+            self._fc_profiles, self._fc_usage = profiles, usage
+
+    def cli_snapshot(self, service: str) -> dict[str, Any]:
+        """What the browser may know about one service's CLI sign-ins."""
+        provider = SERVICES[service]
+        home = default_home(provider)
+        email = home_email(provider, home)
+        with self._fc_lock:
+            names = list(self._fc_profiles.get(provider, []))
+            usage = dict(self._fc_usage)
+        profiles = []
+        for name in names:
+            path = profile_home(provider, name)
+            standing = usage.get(f"{provider}:{name}", {})
+            profiles.append({
+                "profile": name,
+                "email": home_email(provider, path) if path else None,
+                "usedPercent": standing.get("usedPercent"),
+                "status": standing.get("status"),
+            })
+        return {
+            "service": service,
+            "found": bool(self.firstchair) or os.path.isdir(home),
+            "active": {"email": email} if email else None,
+            "profiles": profiles,
+        }
+
+    def publish_cli(self, force: bool = False) -> None:
+        self.refresh_firstchair()
+        for service in SERVICES:
+            snapshot = self.cli_snapshot(service)
+            key = json.dumps(snapshot, sort_keys=True)
+            if force or key != self._cli_sent.get(service):
+                self._cli_sent[service] = key
+                send({"type": "cli", **snapshot})
+
+    def cli_loop(self) -> None:
+        first = True
+        while first or not self.stop.wait(self.poll_seconds):
+            try:
+                self.publish_cli(force=first)
+            except Exception as exc:  # noqa: BLE001 -- never let the Claude side die with it
+                message = f"cli check failed: {type(exc).__name__}"
+                if message != self._fc_error:
+                    self._fc_error = message
+                    send({"type": "error", "message": message})
+            first = False
 
     def status(self) -> dict[str, Any] | None:
         if not self.cswap:
@@ -200,6 +471,17 @@ class Bridge:
             email = msg.get("email")
             self.browser_email = email if isinstance(email, str) else None
             return
+        if cmd == "cli":
+            service = msg.get("service")
+            if not isinstance(service, str) or service not in SERVICES:
+                send({**reply, "ok": False, "error": "Unknown service."})
+                return
+            try:
+                self.refresh_firstchair()
+                send({**reply, "ok": True, **self.cli_snapshot(service)})
+            except Exception as exc:  # noqa: BLE001
+                send({**reply, "ok": False, "error": f"cli check failed: {type(exc).__name__}"})
+            return
         if not self.cswap:
             send({**reply, "ok": False, "error": "cswap not found on this computer."})
             return
@@ -230,7 +512,12 @@ class Bridge:
             send({**reply, "ok": False, "error": str(exc)})
 
     def run(self, stdin: BinaryIO) -> int:
-        send({"type": "hello", "version": VERSION, "cswapFound": bool(self.cswap)})
+        send({
+            "type": "hello",
+            "version": VERSION,
+            "cswapFound": bool(self.cswap),
+            "firstchairFound": bool(self.firstchair),
+        })
         if self.cswap:
             self.publish_if_changed(force=True)
             try:
@@ -240,6 +527,8 @@ class Bridge:
             except (OSError, subprocess.TimeoutExpired):
                 pass
             threading.Thread(target=self.poll_loop, daemon=True).start()
+        # Started after the cswap messages so they keep coming first.
+        threading.Thread(target=self.cli_loop, daemon=True).start()
 
         while True:
             try:
@@ -263,7 +552,7 @@ def main() -> int:
         poll = 2.5
     if poll != poll:  # NaN
         poll = 2.5
-    bridge = Bridge(find_cswap(), min(max(poll, 0.5), 300.0))
+    bridge = Bridge(find_cswap(), min(max(poll, 0.5), 300.0), find_firstchair())
     try:
         return bridge.run(sys.stdin.buffer)
     except BrokenPipeError:
