@@ -56,13 +56,15 @@ function gptLogin(who, n = 1) {
   chrome._setLive("__Secure-next-auth.session-token.0", `GPT-${who}-0-${n}`, ".chatgpt.com");
   chrome._setLive("__Secure-next-auth.session-token.1", `GPT-${who}-1-${n}`, ".chatgpt.com");
   chrome._setLive("_account", PEOPLE[who].ws, "chatgpt.com", { httpOnly: false });
-  chrome._setLive("oai-did", `did-${who}`, ".openai.com");
+  chrome._setLive("oai-did", `did-${who}`, ".openai.com"); // openai.com-wide device id: left alone
+  chrome._setLive("login-hint", `hint-${who}`, "auth.openai.com"); // the login page's own cookie: moves
 }
 function grokLogin(who) {
   chrome._setLive("sso", `GROK-${who}`, ".grok.com");
   chrome._setLive("sso-rw", `GROK-${who}-rw`, ".grok.com");
   chrome._setLive("sso", `GROK-${who}-x`, ".x.ai");
   chrome._setLive("WorkosCursorSessionToken", `GROK-${who}-build`, "grok.com"); // Grok Build web
+  chrome._setLive("acct", `GROK-${who}-acct`, "accounts.x.ai"); // the login page
 }
 const stored = () => JSON.stringify(chrome.storage.local.data);
 await import("../background.js");
@@ -98,7 +100,7 @@ test("saves a ChatGPT login, split session token and all, and leaves Claude alon
   assert.equal(c.email, PEOPLE.C.email);
   assert.equal(c.label, PEOPLE.C.name);
   assert.equal(c.orgUuid, PEOPLE.C.ws, "the workspace cookie is recorded");
-  assert.equal(c.cookieCount, 4, "chatgpt.com and openai.com cookies, not cf_clearance");
+  assert.equal(c.cookieCount, 4, "chatgpt.com and auth.openai.com cookies, not cf_clearance or oai-did");
   assert.equal(v.state.accounts.length, 1, "Claude's list is separate");
   assert.equal(v.state.accounts[0].email, PEOPLE.K.email);
   assert.ok(!stored().includes("ACCESS-TOKEN"), "the session endpoint's token is never kept");
@@ -129,13 +131,35 @@ test("switching ChatGPT accounts swaps every chunk and never touches claude.ai",
   assert.equal(v.state.services.chatgpt.activeId, ids.C);
   assert.equal(jarValue("__Secure-next-auth.session-token.0"), "GPT-C-0-1");
   assert.equal(jarValue("__Secure-next-auth.session-token.1"), "GPT-C-1-1");
-  assert.equal(jarValue("oai-did"), "did-C");
+  assert.equal(jarValue("login-hint"), "hint-C", "the login page's cookie moved with ChatGPT");
   assert.equal(jarValue("sessionKey"), "CLAUDE-K");
   assert.equal(chrome._calls.management.length, reloads, "Claude in Chrome is not restarted");
 
   v = await message(chrome, "switchTo", { service: "chatgpt", id: ids.D });
   assert.equal(jarValue("__Secure-next-auth.session-token.0"), "GPT-D-0-2", "the rotated token was kept");
   assert.equal(v.live.chatgpt.liveUnsaved, false);
+});
+
+test("a ChatGPT switch leaves the API dashboard and admin console signed in, unless asked", async () => {
+  chrome._setLive("__session", "PLATFORM-KEEP", "platform.openai.com");
+  chrome._setLive("oai-access-token", "ADMIN-KEEP", "admin.openai.com");
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.C });
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.D });
+  assert.equal(jarValue("__session"), "PLATFORM-KEEP");
+  assert.equal(jarValue("oai-access-token"), "ADMIN-KEEP");
+  assert.equal(jarValue("oai-did"), "did-D", "the device id is whatever the site last set");
+  let v = await message(chrome, "getState");
+  assert.ok(!stored().includes("PLATFORM-KEEP"), "the dashboard login is never saved");
+
+  // Whole site: the dashboards are part of the account from now on.
+  v = await turnOn("chatgpt", { wholeSite: true });
+  assert.equal(v.state.services.chatgpt.settings.wholeSite, true);
+  await message(chrome, "refreshActive", { service: "chatgpt" });
+  assert.ok(stored().includes("PLATFORM-KEEP"));
+  await turnOn("chatgpt", { wholeSite: false });
+  await message(chrome, "refreshActive", { service: "chatgpt" });
+  assert.ok(!stored().includes("PLATFORM-KEEP"), "narrowed again on the next save");
+  for (const [k, c] of chrome._jar) if (/KEEP/.test(c.value)) chrome._jar.delete(k);
 });
 
 test("Grok: grok.com, x.ai and Grok Build web cookies travel together", async () => {
@@ -160,6 +184,7 @@ test("Grok: grok.com, x.ai and Grok Build web cookies travel together", async ()
   assert.equal(jarValue("sso", ".grok.com"), "GROK-G");
   assert.equal(jarValue("sso", ".x.ai"), "GROK-G-x");
   assert.equal(jarValue("WorkosCursorSessionToken"), "GROK-G-build");
+  assert.equal(jarValue("acct"), "GROK-G-acct");
   assert.equal(jarValue("__Secure-next-auth.session-token.0"), "GPT-D-0-2", "ChatGPT untouched");
 });
 

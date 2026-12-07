@@ -202,9 +202,13 @@ restarted, and Claude Code's browser tools reconnected by themselves. No
 Click **ChatGPT** or **Grok** at the top of the popup, then **Turn on**.
 Chrome asks you to let Lockstep read that site's sign-ins:
 
-- ChatGPT: chatgpt.com and openai.com.
+- ChatGPT: chatgpt.com and openai.com. A switch moves only ChatGPT and its
+  login page (auth.openai.com). The API dashboard (platform.openai.com) and the
+  admin console stay signed in as they were, unless you turn on **Also switch
+  the OpenAI API dashboard and admin console** in ⚙.
 - Grok: grok.com and x.ai. One Grok account covers Grok chat and Grok Build on
-  the web.
+  the web. The x.ai sign-in is shared across x.ai, so console.x.ai follows a
+  Grok switch too.
 
 Until you turn one on, Lockstep asks for nothing beyond Claude's sites.
 Turning it off in ⚙ hands the site access back and keeps the saved accounts.

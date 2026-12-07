@@ -49,6 +49,7 @@ import {
   everyAccount,
   excludeFor,
   getState,
+  scopeFor,
   isUnlocked,
   LockedError,
   publicState,
@@ -233,7 +234,7 @@ async function liveSessionBelongsTo(id, account, { confirm = false } = {}) {
 
 async function snapshotInto(state, id, account) {
   const svc = service(id);
-  const cookies = await readCookies(svc, excludeFor(state, id));
+  const cookies = await readCookies(svc, excludeFor(state, id), scopeFor(state, id));
   logCookieNames(`captured ${svc.label} "${account.label}"`, cookies);
   await writeProfileCookies(state, account, cookies);
   account.sessionHash = await sessionHashOf(svc, cookies);
@@ -486,8 +487,8 @@ async function switchTo(id, accountId, source = "user") {
   }
 
   const exclude = excludeFor(state, id);
-  await clearCookies(svc, exclude);
-  const failed = await writeCookies(targetCookies, exclude);
+  await clearCookies(svc, exclude, scopeFor(state, id));
+  const failed = await writeCookies(targetCookies, exclude, svc, scopeFor(state, id));
   logCookieNames(`restored ${svc.label} "${target.label}"`, targetCookies);
 
   box.activeId = accountId;
@@ -550,7 +551,7 @@ async function startAddAccount(id) {
     if (!(await isUnlocked(state))) throw new LockedError();
     await snapshotInto(state, id, current);
   }
-  await clearCookies(svc, excludeFor(state, id));
+  await clearCookies(svc, excludeFor(state, id), scopeFor(state, id));
   box.activeId = null;
   await setState(state);
   // The login page we are about to open is not an expired session.
@@ -671,6 +672,7 @@ async function setSettings(patch) {
       }
       if (typeof p.follow === "boolean") next.follow = p.follow;
       if (typeof p.reverseSync === "boolean") next.reverseSync = p.reverseSync;
+      if (typeof p.wholeSite === "boolean") next.wholeSite = p.wholeSite;
       if (Array.isArray(p.exclude)) {
         next.exclude = cleanExclude(p.exclude);
         checkExclusions(id, next.exclude);

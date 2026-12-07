@@ -249,7 +249,23 @@ function renderServices(v) {
     code.textContent = `firstchair auth use ${id === "chatgpt" ? "codex" : "grok"}`;
     reverse.append(rbox, " Also run ", code, ` when I switch in the browser (the account needs a First Chair login)`);
 
-    block.append(legend, state, toggle, follow, reverse, field, save);
+    const whole = document.createElement("label");
+    whole.className = "check";
+    const wbox = document.createElement("input");
+    wbox.type = "checkbox";
+    wbox.checked = s.wholeSite;
+    wbox.disabled = !s.enabled;
+    wbox.addEventListener("change", () =>
+      run(() => send("setSettings", { settings: { services: { [id]: { wholeSite: wbox.checked } } } }))
+    );
+    whole.append(
+      wbox,
+      id === "chatgpt"
+        ? " Also switch the OpenAI API dashboard and admin console (platform.openai.com, admin.openai.com)"
+        : " Also switch the rest of x.ai (console.x.ai follows a Grok switch either way: it shares the x.ai sign-in)"
+    );
+
+    block.append(legend, state, toggle, follow, reverse, whole, field, save);
     root.append(block);
   }
 }
