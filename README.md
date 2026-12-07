@@ -233,7 +233,7 @@ The full policy is in [PRIVACY.md](PRIVACY.md).
 | --- | --- |
 | "cswap bridge not connected" | Run `bridge/install.sh`, then reload the extension. If it still fails, the error after the colon says why (for example, the host isn't registered for this browser) |
 | "The bridge runs, but it cannot find cswap" | Install cswap, or run the installer again from a shell where `cswap` is on your PATH |
-| Claude Code's browser tools say "not connected" | Look at the badge. 🔒: unlock Lockstep. ≠: click **Sync browser to Claude Code**. If the popup's sync line shows ✓ and it's still not connected, run `/chrome` in Claude Code and choose Reconnect |
+| Claude Code's browser tools say "not connected" | Look at the badge. 🔒: unlock Lockstep. ≠: click **Sync browser to Claude Code**. If the popup's sync line shows ✓ and it's still not connected, run `/chrome` in Claude Code and choose Reconnect. If that fails too, open Claude in Chrome's settings, check its account (bottom left) matches Claude Code's, sign out and back in, then restart Claude Code (`claude --resume` keeps the conversation). Claude in Chrome has its own sign-in, which Lockstep doesn't change |
 | An account shows **needs re-login** | Its session expired or was logged out. Click **Add account**, log in to it again, and it's saved over the old copy |
 | "No claude.ai session in this browser" | claude.ai is logged out in this browser. A tab can still *look* logged in until it reloads. Click an account to restore it |
 | "Locked" | Enter your passphrase. The key is forgotten when the browser closes or the extension reloads |
