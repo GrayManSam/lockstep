@@ -148,12 +148,14 @@ async function liveOrgUuid() {
 async function liveSessionBelongsTo(account, { confirm = false } = {}) {
   if (!account || !(await isLoggedIn())) return false;
   if (account.sessionHash && account.sessionHash === (await liveSessionHash())) return true;
-  const org = await liveOrgUuid();
-  if (account.orgUuid && org && account.orgUuid !== org) return false;
+  // claude.ai's own answer decides first: switching organization inside claude.ai
+  // changes lastActiveOrg, and must not stop the renewed session being saved.
   if (confirm && account.email) {
     const { email } = await probeIdentity();
     if (email) return sameEmail(email, account.email);
   }
+  const org = await liveOrgUuid();
+  if (account.orgUuid && org && account.orgUuid !== org) return false;
   return true;
 }
 
@@ -364,6 +366,7 @@ async function switchTo(id, source = "user") {
     await snapshotInto(state, current);
   }
 
+  lastSwitch = { from: current?.id || null, to: id, at: Date.now() };
   await clearCookies(state.settings.exclude);
   const failed = await writeCookies(targetCookies, state.settings.exclude);
   logCookieNames(`restored "${target.label}"`, targetCookies);
@@ -775,11 +778,16 @@ async function onBridgeMessage(msg) {
       });
       break;
     case "active": {
+      // cswap can move several times in a row; switch the browser to where it
+      // settles, not through every account on the way. Numbered on arrival, so
+      // an older report never overwrites a newer one.
+      const report = ++cswapReports;
       const before = (await bridgeStatus()).cswap;
+      if (report !== cswapReports) break;
       const cswap = pickAccount(msg);
       await patchBridgeStatus({ cswap, error: null });
       if (!sameEmail(before?.email, cswap.email)) console.info("[Lockstep] cswap is on account", cswap.number);
-      await exclusive(() => followCswap());
+      await exclusive(() => (report === cswapReports ? followCswap() : null));
       break;
     }
     case "error":
@@ -936,6 +944,74 @@ chrome.tabs.onUpdated.addListener(async (_tabId, info, tab) => {
     await updateBadge(state);
   });
 });
+
+/* ----------------------------------------------- keeping saved copies fresh --- */
+
+// claude.ai renews sessionKey while a session is used and stops accepting the old
+// value. A saved copy that misses a renewal is dead the next time it is restored,
+// so save each renewal as it happens.
+const RENEW_SETTLE_MS = 3000;
+// A reply to a claude.ai tab still loading as the previous account can land its
+// renewed sessionKey after a switch. Within this long, it is put where it belongs.
+const LATE_REPLY_MS = 30_000;
+let lastSwitch = null; // { from, to, at } of Lockstep's last switch
+let renewTimer = null;
+let cswapReports = 0;
+
+chrome.cookies.onChanged.addListener(({ cookie, removed }) => {
+  if (removed || cookie.name !== SESSION_COOKIE || cookie.partitionKey) return;
+  if (cookie.domain.replace(/^\./, "") !== "claude.ai") return;
+  clearTimeout(renewTimer);
+  renewTimer = setTimeout(() => {
+    exclusive(keepLiveSessionSaved).catch((err) =>
+      console.warn("[Lockstep] could not save a renewed sign-in:", err?.message || err)
+    );
+  }, RENEW_SETTLE_MS);
+});
+
+/** Saves a renewed sessionKey into the account it belongs to. Exported for tests. */
+async function keepLiveSessionSaved() {
+  if ((await chrome.storage.session.get(ADDING_KEY))[ADDING_KEY]) return; // Add account saves it
+  const state = await getState();
+  if (!(await isLoggedIn())) return;
+  const hash = await liveSessionHash();
+  if (state.accounts.some((a) => a.sessionHash === hash)) return; // already saved
+  const active = state.accounts.find((a) => a.id === state.activeId);
+  if (!active) return; // a login nobody saved: the popup offers to save it
+  if (!(await isUnlocked(state))) {
+    console.info("[Lockstep] claude.ai renewed a sign-in while locked; unlock to keep the saved copy current");
+    return;
+  }
+  const { email } = await probeIdentity();
+  if (!email) return; // can't tell whose it is: leave every copy as it is
+
+  if (active.email && sameEmail(email, active.email)) {
+    await snapshotInto(state, active);
+    await setState(state);
+    console.info("[Lockstep] saved the renewed sign-in of", active.label);
+    return;
+  }
+
+  // The previous account's renewal, arriving just after a switch.
+  const from =
+    lastSwitch && lastSwitch.to === active.id && Date.now() - lastSwitch.at < LATE_REPLY_MS
+      ? state.accounts.find((a) => a.id === lastSwitch.from)
+      : null;
+  if (!from || !from.email || !sameEmail(email, from.email)) return;
+  const live = await liveSessionCookie();
+  const saved = await readProfileCookies(state, from);
+  await writeProfileCookies(state, from, [...saved.filter((c) => c.name !== SESSION_COOKIE), live]);
+  from.sessionHash = hash;
+  from.savedAt = Date.now();
+  from.needsRelogin = false;
+  delete from.endedAt;
+  // Put the current account's own sessionKey back.
+  const own = (await readProfileCookies(state, active)).filter((c) => c.name === SESSION_COOKIE);
+  await writeCookies(own, state.settings.exclude);
+  await setState(state);
+  await reloadClaudeTabs();
+  console.info("[Lockstep] kept", from.label, "'s renewed sign-in, which arrived after the switch to", active.label);
+}
 
 // The site ended the sign-in: "Log out" on claude.ai (or the session simply
 // expired). That kills the saved copy too, so say so now rather than at the next
