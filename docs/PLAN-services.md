@@ -1,0 +1,108 @@
+# Plan: ChatGPT and Grok in Lockstep (v0.3)
+
+Lockstep switches claude.ai accounts and follows cswap. This plan adds the same
+for ChatGPT (Codex) and Grok (Grok Build), one tab per service in the popup.
+cswap stays the Claude side. First Chair is the CLI side for Codex and Grok.
+
+## What each service needs
+
+| | Claude | ChatGPT / Codex | Grok / Grok Build |
+|---|---|---|---|
+| Cookie domains | claude.ai, anthropic.com | chatgpt.com, openai.com | grok.com, x.ai |
+| Session cookie | `sessionKey` | `__Secure-next-auth.session-token` (split into `.0`, `.1`) | `sso` (`.grok.com` and `.x.ai`) |
+| Workspace cookie | `lastActiveOrg` | `_account` | none |
+| Left alone | `cf_clearance`, `__cf_bm` | the same plus `_cfuvid` | the same plus `_cfuvid` |
+| Who is signed in | `/api/bootstrap` | `/api/auth/session`, reading only `user.email` and `user.name` | the user's own label, plus email when the site gives one |
+| Login page | claude.ai/login | chatgpt.com/auth/login | accounts.x.ai/sign-in |
+| CLI side | cswap (active account, switch) | First Chair Codex profiles and `~/.codex` | First Chair Grok profiles and `~/.grok` |
+| Host permission | required (as today) | optional, asked for when the tab is turned on | optional, asked for when the tab is turned on |
+
+Grok Build's web sign-in (the WorkOS cookies on grok.com) lives in the same jar,
+so one Grok snapshot carries both grok.com chat and Grok Build web.
+
+## Design
+
+1. **Service registry** (`lib/services.js`) holds the table above as data. The
+   cookie helpers take a service instead of hard-coding claude.ai.
+2. **One stored state.** Claude keeps `accounts` and `activeId` at the top level,
+   exactly as now, so older copies, handover and backups keep working. The new
+   services live under `state.services.<id>` with the same shape. One lock and one
+   passphrase cover all of them. Backups gain a `service` field per account, and
+   an account without one is Claude.
+3. **Every action takes a service**: save, switch, add account, update current,
+   edit, reorder, remove, follow, and the sign-out and expiry detectors. Claude in
+   Chrome is restarted only on a Claude switch.
+4. **Popup tabs**: Claude, ChatGPT and Grok. Each tab is the current popup scoped
+   to that service. The popup opens on the tab that matches the site you are
+   looking at. Otherwise it opens on the last tab you used. A service that is
+   turned off shows an Enable button, which asks Chrome for that site's
+   permission. Store users who only use Claude never see a new permission
+   warning.
+5. **The badge and Alt+Shift+C** act on the service of the active browser tab
+   (Claude otherwise).
+6. **Bridge 0.2** (same host, same install): next to cswap it reads First Chair,
+   and only names and emails leave it:
+   - It lists profiles with `firstchair auth list`.
+   - It gets each profile's email from its own auth file: the Codex `id_token`
+     payload, or the Grok `auth.json` `email`. Tokens are never sent.
+   - It gets usage percent and status from `firstchair auth usage` (no `--refresh`,
+     so it uses no quota).
+   - It reads the default CLI sign-in (`~/.codex`, `~/.grok`), which is what
+     `codex` and `grok` use when run directly. That is the "active" account the
+     browser follows, as cswap's active account is for Claude.
+
+   Messages, from the host to the extension:
+
+       {"type":"cli","service":"chatgpt","active":{"email":..},
+        "profiles":[{"profile":"personal","email":..,"usedPercent":38,"status":"ready"}]}
+
+   From the extension to the host: `{"cmd":"cli","service":"chatgpt","reqId":n}`.
+7. **Follow**: the ChatGPT and Grok tabs follow the CLI's default sign-in when it
+   changes (`codex login` or `grok login` as another account). This is off by
+   default for the new services until it has been used for a while. There is no
+   reverse switch yet. First Chair has no "use this profile" command; see phase 6.
+
+## Phases (each one a commit; versions on the way)
+
+1. Refactor to a service registry and per-service state, with Claude behaviour
+   unchanged and all current tests passing. (0.3.0-dev)
+2. ChatGPT tab: optional permission, identity, popup tabs, options per service,
+   and tests with fake ChatGPT sessions.
+3. Bridge 0.2: First Chair and Codex reader, follow for ChatGPT, Python tests
+   with fake homes. (Run as a parallel worker.)
+4. Grok tab: grok.com and x.ai jar, Grok CLI through First Chair, and tests.
+5. Docs, privacy, store listing, screenshots. Version 0.3.0, tag, zips. The store
+   upload waits until Google approves 0.2.0.
+6. Later, and only if wanted: `firstchair auth use <provider> <profile>` in First
+   Chair, to bring reverse sync (click in the browser, the CLI follows) to Codex
+   and Grok.
+
+## Safety rules carried over
+
+- Cookie values are never logged. Session cookies are compared by SHA-256 hash.
+- Nothing is sent anywhere except to the service's own site (to label an
+  account) and to the local bridge.
+- The bridge forwards an allow-list of fields only. Tokens and usage internals
+  stay on the computer.
+- Tests use made-up people only.
+
+## Releasing around the pending store review
+
+Adding websites to an extension's permission list triggers a longer store
+review. Chrome also turns an extension off for existing users until they approve
+new required access. So:
+
+- **ChatGPT and Grok sites are `optional_host_permissions`.** The update itself
+  asks for nothing new. Chrome asks only when someone turns on the ChatGPT or Grok
+  tab, and only for that site. Nobody's copy gets turned off, and Claude-only users
+  see no change. The listing's permission justifications still have to cover them.
+- **`main` stays at 0.2.0**, the version under review, and is tagged `v0.2.0`.
+  GitHub copies check `main`'s manifest version, so pushing 0.3.0 there early would
+  tell GitHub users to update before the store has the same version.
+- **The work happens on the `multi-service` branch.** Fixes that 0.2.0 needs land
+  on `main` first and are merged into the branch.
+- **Once 0.2.0 is approved**: merge `multi-service` into `main`, bump to 0.3.0,
+  tag `v0.3.0`, upload the store zip, and update LISTING.md, the permission
+  justifications and the screenshots in the same commit.
+- If the review is still open when 0.3.0 is ready, leave it alone. Cancelling it
+  to resubmit would restart the wait.
