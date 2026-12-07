@@ -29,7 +29,8 @@ globalThis.fetch = async (url) => {
   if (u.startsWith("https://chatgpt.com/api/auth/session")) {
     const who = PEOPLE[jarValue("__Secure-next-auth.session-token.0")?.match(/GPT-([CD])/)?.[1]];
     // The real endpoint also returns an access token: it must never be stored.
-    return who ? reply({ user: who, accessToken: "ACCESS-TOKEN" }) : reply({});
+    const ws = jarValue("_account", "chatgpt.com") || who?.ws;
+    return who ? reply({ user: who, account: ws ? { id: ws } : undefined, accessToken: "ACCESS-TOKEN" }) : reply({});
   }
   if (u.startsWith("https://grok.com/rest/auth/get-user")) {
     const who = PEOPLE[jarValue("sso", ".grok.com")?.match(/GROK-([GH])/)?.[1]];
@@ -540,6 +541,38 @@ test("ChatGPT renewals are saved as they happen, split token and all, and a late
   assert.match(jarValue("__Secure-next-auth.session-token.1"), /^GPT-D-1/);
   await message(chrome, "switchTo", { service: "chatgpt", id: ids.C });
   assert.equal(jarValue("__Secure-next-auth.session-token.0"), "GPT-C-0-late", "C kept its renewal");
+});
+
+test("one email in two ChatGPT workspaces is two accounts, sharing one login", async () => {
+  const box = () => chrome.storage.local.data.cmc_state.services.chatgpt;
+  const before = box().accounts.length;
+  // The same person (D) signed in, on the team workspace, saved as an older copy
+  // with no workspace recorded, as the County account was.
+  gptLogin("D");
+  let v = await message(chrome, "addCurrent", { service: "chatgpt", label: "dev (team)" });
+  const team = v.state.services.chatgpt.accounts.find((a) => a.label === "dev (team)");
+  assert.equal(team.orgUuid, PEOPLE.D.ws);
+  // Switch the site to D's personal workspace (same login cookies) and save that too.
+  chrome._setLive("_account", "ws-personal-d", "chatgpt.com", { httpOnly: false });
+  v = await message(chrome, "addCurrent", { service: "chatgpt", label: "dev (personal)" });
+  const accounts = v.state.services.chatgpt.accounts.filter((a) => a.email === PEOPLE.D.email);
+  assert.deepEqual(accounts.map((a) => a.orgUuid).sort(), [PEOPLE.D.ws, "ws-personal-d"].sort(),
+    "saving the second workspace kept the first");
+  assert.ok(box().accounts.length >= before + 1);
+
+  // The site renews the login while on the personal workspace: both copies get it.
+  gptLogin("D", 7);
+  chrome._setLive("_account", "ws-personal-d", "chatgpt.com", { httpOnly: false });
+  await new Promise((r) => setTimeout(r, 3400));
+  const after = box().accounts.filter((a) => a.email === PEOPLE.D.email);
+  assert.equal(new Set(after.map((a) => a.sessionHash)).size, 1, "one renewed login, shared");
+  const teamNow = after.find((a) => a.orgUuid === PEOPLE.D.ws);
+  assert.ok(teamNow, "the team account kept its workspace");
+
+  // Switching to the team account puts its workspace cookie back.
+  await message(chrome, "switchTo", { service: "chatgpt", id: teamNow.id });
+  assert.equal(jarValue("_account", "chatgpt.com"), PEOPLE.D.ws);
+  assert.equal(box().activeId, teamNow.id);
 });
 
 test("no cookie value ever reached the console", () => {

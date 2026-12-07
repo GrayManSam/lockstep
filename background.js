@@ -134,13 +134,18 @@ async function probeClaude() {
  * fields we show and let the rest go out of scope unstored.
  */
 async function probeChatgpt() {
-  const found = { email: null, name: null, org: null };
+  const found = { email: null, name: null, org: null, workspace: null };
   try {
     const res = await fetch("https://chatgpt.com/api/auth/session", { credentials: "include" });
     if (res.ok) {
-      const user = JSON.parse(await res.text())?.user || {};
+      const body = JSON.parse(await res.text()) || {};
+      const user = body.user || {};
       found.email = str(user.email);
       found.name = str(user.name);
+      // The workspace this session is on (a team's, or the user's personal one):
+      // the same id Codex keeps as tokens.account_id and the _account cookie holds.
+      const ws = body.account?.id;
+      found.workspace = typeof ws === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(ws) ? ws : null;
     }
   } catch {
     /* signed out, or the endpoint moved: the user can name the account */
@@ -200,6 +205,20 @@ async function addingNow() {
   return adding ? { ...adding, service: adding.service || "claude" } : null;
 }
 
+// ChatGPT: one sign-in reaches every workspace of that email, and each workspace
+// is its own account (its own plan and Codex seat). Lockstep keeps one saved
+// account per email + workspace and shares a renewed login between them.
+const PER_WORKSPACE = new Set(["chatgpt"]);
+
+/** The live workspace: what the site says, else its workspace cookie. */
+async function liveWorkspaceOf(id, identity = null) {
+  if (PER_WORKSPACE.has(id)) {
+    const ws = (identity || (await probeIdentity(id))).workspace;
+    if (ws) return ws;
+  }
+  return liveWorkspace(service(id));
+}
+
 // slot() takes a service id; this takes the slot itself.
 /**
  * The saved account for an email (and org or workspace). With strict, a workspace
@@ -246,12 +265,54 @@ async function liveSessionBelongsTo(id, account, { confirm = false } = {}) {
   // The site's own answer decides first: changing organization or workspace on
   // the site changes its cookie, and must not stop a renewed session being saved.
   if (confirm && account.email) {
-    const { email } = await probeIdentity(id);
-    if (email) return sameEmail(email, account.email);
+    const identity = await probeIdentity(id);
+    if (identity.email) {
+      if (!sameEmail(identity.email, account.email)) return false;
+      // Same person, but another workspace is another account here.
+      if (PER_WORKSPACE.has(id) && account.orgUuid && identity.workspace) return account.orgUuid === identity.workspace;
+      return true;
+    }
   }
   const org = await liveWorkspace(svc);
   if (account.orgUuid && org && account.orgUuid !== org) return false;
   return true;
+}
+
+/**
+ * Per-workspace services: the other workspaces of this email use the same login.
+ * Give them its login cookies (each keeps its own workspace cookie), so a renewal
+ * doesn't leave them holding a login the site has retired.
+ */
+async function shareLoginWithSiblings(state, id, account) {
+  if (!PER_WORKSPACE.has(id) || !account?.email) return;
+  const svc = service(id);
+  const siblings = slot(state, id).accounts.filter((a) => a.id !== account.id && sameEmail(a.email, account.email));
+  if (!siblings.length) return;
+  const live = await liveSessionCookies(svc);
+  if (!live.length) return;
+  const hash = await liveSessionHash(svc);
+  for (const sibling of siblings) {
+    if (sibling.sessionHash === hash) continue;
+    const saved = await readProfileCookies(state, sibling).catch(() => null);
+    if (!saved) continue; // its copy can't be read: leave it
+    await writeProfileCookies(state, sibling, [...saved.filter((c) => !isSessionCookie(svc, c)), ...live]);
+    sibling.sessionHash = hash;
+    sibling.savedAt = Date.now();
+    sibling.needsRelogin = false;
+    delete sibling.endedAt;
+  }
+}
+
+/** The account's workspace cookie, when its saved cookies lack one (an older save). */
+function withWorkspaceCookie(id, account, cookies) {
+  const svc = service(id);
+  if (!PER_WORKSPACE.has(id) || !svc.workspaceCookie || !account.orgUuid) return cookies;
+  if (cookies.some((c) => c.name === svc.workspaceCookie)) return cookies;
+  return [...cookies, {
+    name: svc.workspaceCookie, value: account.orgUuid, domain: svc.sessionDomain, hostOnly: true,
+    path: "/", secure: true, httpOnly: false, sameSite: "lax", session: false,
+    expirationDate: Math.floor(Date.now() / 1000) + 365 * 86400
+  }];
 }
 
 async function snapshotInto(state, id, account) {
@@ -386,7 +447,9 @@ async function detectActive(state, id = "claude") {
 
   const hash = await liveSessionHash(svc);
   const org = await liveWorkspace(svc);
-  let match = box.accounts.find((a) => a.sessionHash && a.sessionHash === hash);
+  // Siblings share one login, so the hash alone can't tell them apart: the workspace does.
+  const byHash = box.accounts.filter((a) => a.sessionHash && a.sessionHash === hash);
+  let match = byHash.length > 1 && org ? byHash.find((a) => a.orgUuid === org) || byHash[0] : byHash[0];
   if (!match && org) {
     const byOrg = box.accounts.filter((a) => a.orgUuid === org);
     if (byOrg.length === 1) match = byOrg[0];
@@ -460,9 +523,13 @@ async function addCurrentAccount(id, label) {
   const box = slot(state, id);
 
   const identity = await probeIdentity(id);
-  const org = await liveWorkspace(svc);
+  const org = await liveWorkspaceOf(id, identity);
   let account = identity.email ? findByIdentity(box, identity.email, org) : null;
   if (account && account.orgUuid && org && account.orgUuid !== org) account = null;
+  // Per-workspace services: an account saved before its workspace was known could
+  // be either workspace of this email. Keep it and add this one beside it, rather
+  // than overwrite a login that may belong to the other workspace.
+  if (account && PER_WORKSPACE.has(id) && org && account.orgUuid !== org) account = null;
   // No email to match on (Grok may not say): the live session may still be a saved one.
   if (!account && !identity.email) {
     const hash = await liveSessionHash(svc);
@@ -484,6 +551,8 @@ async function addCurrentAccount(id, label) {
   account.email = identity.email || account.email || null;
   account.org = identity.org || account.org || null;
   await snapshotInto(state, id, account);
+  if (org) account.orgUuid = org;
+  await shareLoginWithSiblings(state, id, account);
 
   box.activeId = account.id;
   await setState(state);
@@ -520,7 +589,7 @@ async function switchTo(id, accountId, source = "user") {
   const exclude = excludeFor(state, id);
   lastSwitch[id] = { from: current?.id || null, to: accountId, at: Date.now() };
   await clearCookies(svc, exclude, scopeFor(state, id));
-  const failed = await writeCookies(targetCookies, exclude, svc, scopeFor(state, id));
+  const failed = await writeCookies(withWorkspaceCookie(id, target, targetCookies), exclude, svc, scopeFor(state, id));
   logCookieNames(`restored ${svc.label} "${target.label}"`, targetCookies);
 
   box.activeId = accountId;
@@ -1380,13 +1449,23 @@ async function keepLiveSessionSaved(id) {
     console.info(`[Lockstep] ${svc.site} renewed a sign-in while locked; unlock to keep the saved copy current`);
     return;
   }
-  const { email } = await probeIdentity(id);
+  const identity = await probeIdentity(id);
+  const { email } = identity;
   if (!email) return; // can't tell whose it is: leave every copy as it is
 
   if (active.email && sameEmail(email, active.email)) {
-    await snapshotInto(state, id, active);
+    let owner = active;
+    if (PER_WORKSPACE.has(id) && identity.workspace && active.orgUuid && active.orgUuid !== identity.workspace) {
+      // Switched workspace on the site: the session is the other workspace's account.
+      owner = box.accounts.find((a) => sameEmail(a.email, email) && a.orgUuid === identity.workspace) || null;
+    }
+    if (owner) {
+      await snapshotInto(state, id, owner);
+      if (PER_WORKSPACE.has(id) && identity.workspace) owner.orgUuid = identity.workspace;
+      console.info(`[Lockstep] saved the renewed ${svc.label} sign-in of`, owner.label);
+    }
+    await shareLoginWithSiblings(state, id, owner || active);
     await setState(state);
-    console.info(`[Lockstep] saved the renewed ${svc.label} sign-in of`, active.label);
     return;
   }
 
