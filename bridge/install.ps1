@@ -43,6 +43,7 @@ $Python = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $Python) { $Python = (Get-Command py -ErrorAction SilentlyContinue).Source }
 if (-not $Python) { throw "Python 3 not found on PATH." }
 $Cswap = (Get-Command cswap -ErrorAction SilentlyContinue).Source
+$FirstChair = (Get-Command firstchair -ErrorAction SilentlyContinue).Source  # optional
 
 New-Item -ItemType Directory -Force -Path $Share | Out-Null
 Copy-Item (Join-Path $PSScriptRoot "cswap_bridge.py") (Join-Path $Share "cswap_bridge.py") -Force
@@ -52,6 +53,7 @@ Copy-Item (Join-Path $PSScriptRoot "cswap_bridge.py") (Join-Path $Share "cswap_b
 $Launcher = Join-Path $Share "cswap-bridge.bat"
 $lines = @("@echo off")
 if ($Cswap) { $lines += "set `"CSWAP_BIN=$Cswap`"" }
+if ($FirstChair) { $lines += "set `"FIRSTCHAIR_BIN=$FirstChair`"" }
 $lines += "`"$Python`" -I `"$(Join-Path $Share 'cswap_bridge.py')`" %*"
 Set-Content -Path $Launcher -Value $lines -Encoding ASCII
 
