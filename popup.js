@@ -120,8 +120,24 @@ function render(v) {
   $("reapply").hidden = locked || !revert;
   if (revert) $("reapply").textContent = `↺ Switch ${svc.cliName} back to ${revert.target}`;
 
+  // The site didn't say whose session this is (grok.com may not), and the CLI is on
+  // an email no saved account has: let the user say it's this one, once.
+  const cliNow = current === "claude" || !bridge?.connected ? null : bridge.cli?.[current]?.active;
+  const activeNow = box.accounts.find((a) => a.id === box.activeId);
+  const claim =
+    !locked && live.loggedIn && cliNow?.email && activeNow && !activeNow.email &&
+    !box.accounts.some((a) => sameEmail(a.email, cliNow.email))
+      ? cliNow.email
+      : null;
+  $("claim").hidden = !claim;
+  if (claim) {
+    $("claim").textContent = `✓ This ${svc.label} session is ${claim}`;
+    $("claim").dataset.email = claim;
+    $("claim").dataset.id = activeNow.id;
+  }
+
   // Out of step with the CLI and able to fix it: offer the one-click catch-up.
-  const behind = revert ? null : behindCli(v, box, live);
+  const behind = revert || claim ? null : behindCli(v, box, live);
   $("sync-now").hidden = locked || !behind;
   if (behind) {
     $("sync-now").textContent =
@@ -333,6 +349,9 @@ $("save-form").addEventListener("submit", (e) => {
 $("refresh").addEventListener("click", () => run(() => act("refreshActive")));
 $("sync-now").addEventListener("click", () => run(() => act("followNow"), { closeAfter: true }));
 $("reapply").addEventListener("click", () => run(() => act("reapplyCli")));
+$("claim").addEventListener("click", () =>
+  run(() => act("edit", { id: $("claim").dataset.id, email: $("claim").dataset.email }))
+);
 $("add-account").addEventListener("click", () => run(() => act("addAccount")));
 $("manage").addEventListener("click", () => chrome.runtime.openOptionsPage());
 $("open-claude").addEventListener("click", () => act("openSite").then(() => window.close()));

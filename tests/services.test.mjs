@@ -594,6 +594,25 @@ test("a personal ChatGPT workspace matches Codex's personal login", async () => 
   assert.equal(jarValue("_account", "chatgpt.com"), "personal");
 });
 
+test("naming a Grok session that grok.com didn't name lets the Grok CLI match it", async () => {
+  const port = chrome._port();
+  chrome._grant(SERVICES.grok.origins);
+  await turnOn("grok", { follow: true });
+  // A new session grok.com gives no email for (as on the real site today).
+  grokLogin("Z");
+  let v = await message(chrome, "addCurrent", { service: "grok", label: "unnamed grok" });
+  const unnamed = v.state.services.grok.accounts.find((a) => a.label === "unnamed grok");
+  assert.equal(unnamed.email ?? null, null);
+  v = await message(chrome, "edit", { service: "grok", id: unnamed.id, email: "zed@example.net" });
+  assert.equal(v.state.services.grok.accounts.find((a) => a.id === unnamed.id).email, "zed@example.net");
+  // Grok Build reports that email: the saved session is found, nothing to add.
+  port._emit({ type: "cli", service: "grok", found: true, active: { email: "zed@example.net" }, profiles: [] });
+  await new Promise((r) => setTimeout(r, 80));
+  v = await message(chrome, "getState");
+  assert.equal(v.state.services.grok.activeId, unnamed.id);
+  assert.doesNotMatch(v.bridge.followNotes?.grok || "", /No browser session/);
+});
+
 test("no cookie value ever reached the console", () => {
   const all = logged.join("\n");
   for (const s of SECRETS) assert.ok(!all.includes(s), `${s} leaked to the console`);
