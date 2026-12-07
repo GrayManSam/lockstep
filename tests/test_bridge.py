@@ -77,6 +77,35 @@ class FramingTest(unittest.TestCase):
         self.assertEqual(set(picked), {"number", "email", "orgUuid", "orgName", "disabled"})
         self.assertIsNone(cswap_bridge.pick_account({"number": True})["number"])
 
+    def test_bad_utf8_is_a_value_error(self) -> None:
+        import io
+
+        body = b'{"cmd":"\xff"}'
+        with self.assertRaises(ValueError):
+            cswap_bridge.read_message(io.BytesIO(struct.pack("=I", len(body)) + body))
+
+
+class PollErrorTest(unittest.TestCase):
+    """A broken cswap is reported once, not every poll; recovery is announced."""
+
+    def test_error_once_then_recovers(self) -> None:
+        sent: list[dict] = []
+        outputs = [(1, None, "boom"), (1, None, "boom"), (0, None, ""),
+                   (0, {"active": {"number": 2, "email": "bo.sample@example.org"}}, "")]
+        original_send, original_run = cswap_bridge.send, cswap_bridge.run_cswap
+        cswap_bridge.send = lambda m, stream=None: sent.append(m)
+        cswap_bridge.run_cswap = lambda *a, **k: outputs.pop(0)
+        try:
+            bridge = cswap_bridge.Bridge("/fake/cswap", 1)
+            for _ in range(4):
+                bridge.publish_if_changed()
+        finally:
+            cswap_bridge.send, cswap_bridge.run_cswap = original_send, original_run
+        self.assertEqual([m["type"] for m in sent], ["error", "error", "active"])
+        self.assertIn("boom", sent[0]["message"])
+        self.assertIn("no JSON", sent[1]["message"])
+        self.assertEqual(sent[2]["number"], 2)
+
 
 class BridgeProcessTest(unittest.TestCase):
     def setUp(self) -> None:

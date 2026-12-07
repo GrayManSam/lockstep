@@ -133,12 +133,21 @@ async function liveOrgUuid() {
 /**
  * Does the live browser session belong to this profile? sessionKey rotates, so
  * a hash mismatch alone proves nothing; a different organization does.
+ *
+ * confirm: about to overwrite the profile with the live cookies. Two people in
+ * one Team share an organization, and an old profile may have none recorded,
+ * so then ask claude.ai whose session this is before trusting it.
  */
-async function liveSessionBelongsTo(account) {
+async function liveSessionBelongsTo(account, { confirm = false } = {}) {
   if (!account || !(await isLoggedIn())) return false;
   if (account.sessionHash && account.sessionHash === (await liveSessionHash())) return true;
   const org = await liveOrgUuid();
-  return !account.orgUuid || !org || account.orgUuid === org;
+  if (account.orgUuid && org && account.orgUuid !== org) return false;
+  if (confirm && account.email) {
+    const { email } = await probeIdentity();
+    if (email) return sameEmail(email, account.email);
+  }
+  return true;
 }
 
 async function snapshotInto(state, account) {
@@ -332,7 +341,7 @@ async function switchTo(id, source = "user") {
   // sessionKey rotates, so save the account we are leaving, but only if the
   // live session really is that account (a manual login must not overwrite it).
   const current = state.accounts.find((a) => a.id === state.activeId);
-  if (current && current.id !== id && (await liveSessionBelongsTo(current))) {
+  if (current && current.id !== id && (await liveSessionBelongsTo(current, { confirm: true }))) {
     await snapshotInto(state, current);
   }
 
@@ -380,7 +389,7 @@ async function switchTo(id, source = "user") {
 async function startAddAccount() {
   const state = await getState();
   const current = state.accounts.find((a) => a.id === state.activeId);
-  if (current && (await liveSessionBelongsTo(current))) {
+  if (current && (await liveSessionBelongsTo(current, { confirm: true }))) {
     if (!(await isUnlocked(state))) throw new LockedError();
     await snapshotInto(state, current);
   }
@@ -408,7 +417,7 @@ async function refreshActive() {
   const current = state.accounts.find((a) => a.id === state.activeId);
   if (!current) throw new Error("No saved account is active.");
   if (!(await isLoggedIn())) throw new Error("Nothing to save: claude.ai is logged out.");
-  if (!(await liveSessionBelongsTo(current))) {
+  if (!(await liveSessionBelongsTo(current, { confirm: true }))) {
     throw new Error(`The browser is not on "${current.label}" right now.`);
   }
   await snapshotInto(state, current);
@@ -591,6 +600,26 @@ async function exportBackup(passphrase) {
   };
 }
 
+const str = (v, max = 200) => (typeof v === "string" && v ? v.slice(0, max) : null);
+
+/** Only the profile fields Lockstep itself writes, each with the type it expects. */
+function cleanImportedMeta(raw) {
+  const meta = {
+    id: str(raw.id, 64),
+    label: str(raw.label, 60) || str(raw.email) || "Imported account",
+    name: str(raw.name),
+    email: str(raw.email),
+    org: str(raw.org),
+    orgUuid: str(raw.orgUuid, 64),
+    color: /^#[0-9a-f]{6}$/i.test(raw.color) ? raw.color : COLORS[0],
+    createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : Date.now(),
+    savedAt: Number.isFinite(raw.savedAt) ? raw.savedAt : null,
+    sessionHash: /^[0-9a-f]{64}$/.test(raw.sessionHash) ? raw.sessionHash : null,
+    needsRelogin: Boolean(raw.needsRelogin)
+  };
+  return meta;
+}
+
 async function importBackup(text, passphrase) {
   let file;
   try {
@@ -601,8 +630,13 @@ async function importBackup(text, passphrase) {
   if (file?.format !== BACKUP_FORMAT || !file.kdf || !file.iv || !file.ct) {
     throw new Error("That file is not a backup from this extension.");
   }
+  const { iterations, salt } = file.kdf;
+  // deriveKeyBytes refuses too few iterations; too many would hang the browser for hours.
+  if (!Number.isInteger(iterations) || iterations > 10_000_000 || typeof salt !== "string") {
+    throw new Error("That backup's key settings are damaged.");
+  }
   const key = await importAesKey(
-    await deriveKeyBytes(passphrase, fromB64(file.kdf.salt), file.kdf.iterations)
+    await deriveKeyBytes(String(passphrase ?? ""), fromB64(salt), iterations)
   );
   let payload;
   try {
@@ -615,8 +649,11 @@ async function importBackup(text, passphrase) {
   if (!(await isUnlocked(state))) throw new LockedError();
   let added = 0;
   let updated = 0;
-  for (const incoming of payload.accounts || []) {
-    const { cookies, ...meta } = incoming;
+  const incomingAccounts = Array.isArray(payload?.accounts) ? payload.accounts : [];
+  for (const incoming of incomingAccounts) {
+    if (!incoming || typeof incoming !== "object") continue;
+    const meta = cleanImportedMeta(incoming);
+    const { cookies } = incoming;
     let account =
       (meta.email && findByIdentity(state, meta.email, meta.orgUuid)) ||
       state.accounts.find((a) => a.id === meta.id);
@@ -656,7 +693,8 @@ async function followCswap({ force = false } = {}) {
 async function followCswapOnce(force) {
   const state = await getState();
   if (!force && !state.settings.followCswap) return null;
-  const { cswap } = await bridgeStatus();
+  // A status left over from a bridge that has since gone away is not Claude Code's account.
+  const { cswap } = bridgeConnected() ? await bridgeStatus() : {};
   if (!cswap?.email) {
     if (force) throw new Error("cswap bridge is not connected, so Claude Code's account is unknown.");
     return null;

@@ -64,7 +64,8 @@ export function makeChrome() {
           disconnect: () => {},
           onMessage: { addListener: (fn) => msgL.push(fn) },
           onDisconnect: { addListener: (fn) => discL.push(fn) },
-          _emit: (m) => msgL.forEach((fn) => fn(m))
+          _emit: (m) => msgL.forEach((fn) => fn(m)),
+          _drop: () => discL.forEach((fn) => fn()) // the host exited or crashed
         };
         return port;
       },

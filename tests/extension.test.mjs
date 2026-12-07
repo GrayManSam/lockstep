@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeChrome, message } from "./fake-chrome.mjs";
+import { deriveKeyBytes, encryptJson, importAesKey, randomBytes, toB64 } from "../lib/crypto.js";
 
 const chrome = makeChrome();
 globalThis.chrome = chrome;
@@ -10,14 +11,15 @@ globalThis.chrome = chrome;
 // Synthetic people only.
 const PEOPLE = {
   A: { email: "ada.tester@example.com", name: "Ada Tester", org: "org-aaaa" },
-  B: { email: "bo.sample@example.org", name: "Bo Sample", org: "org-bbbb" }
+  B: { email: "bo.sample@example.org", name: "Bo Sample", org: "org-bbbb" },
+  C: { email: "cy.example@example.com", name: "Cy Example", org: "org-aaaa" } // A's teammate
 };
-const SECRETS = ["SECRET-A1", "SECRET-A2", "SECRET-B1", "SECRET-B2", "CF-SECRET"];
+const SECRETS = ["SECRET-A1", "SECRET-A2", "SECRET-B1", "SECRET-B2", "SECRET-C1", "CF-SECRET"];
 
 // claude.ai identity endpoint, answered from whichever sessionKey is live.
 globalThis.fetch = async () => {
   const live = [...chrome._jar.values()].find((c) => c.name === "sessionKey");
-  const who = live && (live.value.includes("-A") ? PEOPLE.A : PEOPLE.B);
+  const who = live && PEOPLE[live.value.match(/-([ABC])/)?.[1]];
   if (!who) return { ok: false, text: async () => "" };
   return {
     ok: true,
@@ -304,6 +306,85 @@ test("Sync explains an account with no saved session", async () => {
   await settle();
   await assert.rejects(message(chrome, "followNow"), /No browser session saved for nobody@example.net/);
   await message(chrome, "disableLock", { passphrase: "badge test pass" });
+});
+
+test("a teammate's login in the same organization never overwrites the profile", async () => {
+  await message(chrome, "setSettings", { settings: { followCswap: false } });
+  await message(chrome, "switchTo", { id: ids.A });
+  // Someone logs in to C by hand. C shares A's Team, so lastActiveOrg can't tell them apart.
+  chrome._setLive("sessionKey", "SECRET-C1");
+  await message(chrome, "switchTo", { id: ids.B });
+  await message(chrome, "switchTo", { id: ids.A });
+  assert.equal(live("sessionKey"), "SECRET-A2", "A still holds A's session, not C's");
+  await assert.rejects(
+    (async () => {
+      chrome._setLive("sessionKey", "SECRET-C1");
+      return message(chrome, "refreshActive");
+    })(),
+    /not on/
+  );
+  await message(chrome, "switchTo", { id: ids.A });
+  await message(chrome, "setSettings", { settings: { followCswap: true } });
+});
+
+async function backupWith(payload, kdf = {}) {
+  const salt = randomBytes(16);
+  const iterations = 600_000;
+  const key = await importAesKey(await deriveKeyBytes("backup pass 123", salt, iterations));
+  return JSON.stringify({
+    format: "claude-account-switcher-backup",
+    version: 1,
+    kdf: { name: "PBKDF2", hash: "SHA-256", iterations, salt: toB64(salt), ...kdf },
+    ...(await encryptJson(key, payload))
+  });
+}
+
+test("import refuses damaged key settings and cleans what it keeps", async () => {
+  const pass = "backup pass 123";
+  for (const kdf of [{ iterations: 2_000_000_000 }, { iterations: 1000 }, { iterations: "600000" }, { salt: 5 }]) {
+    await assert.rejects(message(chrome, "importBackup", { text: await backupWith({ accounts: [] }, kdf), passphrase: pass }));
+  }
+  await assert.rejects(message(chrome, "importBackup", { text: "{", passphrase: pass }), /not a backup/);
+
+  const before = (await message(chrome, "getState")).state.accounts.length;
+  const text = await backupWith({
+    accounts: [
+      null,
+      "junk",
+      { label: "x".repeat(500), email: "dee.sample@example.net", color: "red;background:url(x)", cookies: "nope", enc: { iv: "a", ct: "b" } }
+    ]
+  });
+  const v = await message(chrome, "importBackup", { text, passphrase: pass });
+  assert.match(v.note, /1 new, 0 updated/);
+  const d = v.state.accounts.find((a) => a.email === "dee.sample@example.net");
+  assert.equal(d.label.length, 60);
+  assert.match(d.color, /^#[0-9a-f]{6}$/i);
+  assert.equal(d.cookieCount, 0);
+  assert.equal(v.state.accounts.length, before + 1);
+  await message(chrome, "remove", { id: d.id });
+});
+
+test("when the bridge goes away, a waiting request fails at once and its last status is not followed", async (t) => {
+  t.after(() => message(chrome, "setSettings", { settings: { bridgeEnabled: false } })); // stop retrying, pass or fail
+  await message(chrome, "setSettings", { settings: { followCswap: false, reverseSync: true } });
+  const port = chrome._port();
+  port._emit({ type: "active", number: 2, email: PEOPLE.B.email, orgUuid: PEOPLE.B.org });
+  await settle();
+
+  const started = Date.now();
+  const pending = message(chrome, "switchTo", { id: ids.B });
+  await settle();
+  chrome._nativeAvailable = false; // the host is gone for good
+  port._drop();
+  const v = await pending;
+  assert.ok(Date.now() - started < 5000, "did not wait for the 30-second timeout");
+  assert.match(v.note, /cswap: cswap bridge disconnected/);
+
+  await message(chrome, "switchTo", { id: ids.A });
+  await message(chrome, "setSettings", { settings: { followCswap: true, reverseSync: false } });
+  await assert.rejects(message(chrome, "followNow"), /not connected/);
+  assert.equal(live("sessionKey"), "SECRET-A2", "did not follow a dead bridge's last account");
+  assert.notEqual(chrome._badge, "≠");
 });
 
 test("messages from web pages are ignored", () => {

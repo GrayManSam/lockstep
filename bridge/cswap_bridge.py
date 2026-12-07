@@ -60,7 +60,7 @@ def read_message(stream: BinaryIO) -> dict[str, Any] | None:
     body = stream.read(length)
     if len(body) < length:
         return None
-    value = json.loads(body.decode("utf-8"))
+    value = json.loads(body.decode("utf-8"))  # UnicodeDecodeError is a ValueError
     return value if isinstance(value, dict) else {}
 
 
@@ -157,6 +157,7 @@ class Bridge:
         self.poll_seconds = poll_seconds
         self.last_key: tuple[Any, ...] | None = None
         self.browser_email: str | None = None
+        self.last_error: str | None = None
         self.stop = threading.Event()
 
     def status(self) -> dict[str, Any] | None:
@@ -165,15 +166,21 @@ class Bridge:
         code, data, err = run_cswap(self.cswap, "status")
         if code != 0:
             raise RuntimeError(err or f"cswap status exited {code}")
+        if data is None:
+            raise RuntimeError("cswap status --json printed no JSON; is cswap up to date?")
         return active_from_status(data)
 
     def publish_if_changed(self, force: bool = False) -> None:
         try:
             active = self.status()
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
-            send({"type": "error", "message": f"cswap status failed: {exc}"})
+            message = f"cswap status failed: {exc}"
+            if message != self.last_error:  # once per distinct failure, not every poll
+                self.last_error = message
+                send({"type": "error", "message": message})
             self.last_key = None
             return
+        self.last_error = None
         if not active:
             return
         key = (active["number"], (active["email"] or "").lower(), active["orgUuid"])
@@ -250,8 +257,13 @@ class Bridge:
 def main() -> int:
     # The browser passes the caller's origin as argv[1]. The host manifest's
     # allowed_origins already limits callers to our extension, so it is unused.
-    poll = float(os.environ.get("CAS_POLL_SECONDS", "2.5"))
-    bridge = Bridge(find_cswap(), max(poll, 0.5))
+    try:
+        poll = float(os.environ.get("CAS_POLL_SECONDS", "2.5"))
+    except ValueError:
+        poll = 2.5
+    if poll != poll:  # NaN
+        poll = 2.5
+    bridge = Bridge(find_cswap(), min(max(poll, 0.5), 300.0))
     try:
         return bridge.run(sys.stdin.buffer)
     except BrokenPipeError:
