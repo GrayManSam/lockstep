@@ -514,6 +514,34 @@ test("taking the site permission away turns that tab off", async () => {
   assert.ok(!("grok" in v.live));
 });
 
+test("ChatGPT renewals are saved as they happen, split token and all, and a late one goes to its own account", async () => {
+  await turnOn("chatgpt", { follow: false, reverseSync: false });
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.C });
+  // chatgpt.com renews C's session; both chunks change.
+  chrome._setLive("__Secure-next-auth.session-token.0", "GPT-C-0-renewed", ".chatgpt.com");
+  chrome._setLive("__Secure-next-auth.session-token.1", "GPT-C-1-renewed", ".chatgpt.com");
+  await new Promise((r) => setTimeout(r, 3300));
+  await message(chrome, "getState");
+  // Lost without going through Lockstep: only the immediate save keeps C alive.
+  for (const [k, c] of chrome._jar) if (c.name.startsWith("__Secure-next-auth.session-token")) chrome._jar.delete(k);
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.D });
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.C });
+  assert.equal(jarValue("__Secure-next-auth.session-token.0"), "GPT-C-0-renewed");
+  assert.equal(jarValue("__Secure-next-auth.session-token.1"), "GPT-C-1-renewed");
+
+  // A reply for C lands its renewal just after switching to D.
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.D });
+  const dToken = jarValue("__Secure-next-auth.session-token.0");
+  chrome._setLive("__Secure-next-auth.session-token.0", "GPT-C-0-late", ".chatgpt.com");
+  chrome._setLive("__Secure-next-auth.session-token.1", "GPT-C-1-late", ".chatgpt.com");
+  await new Promise((r) => setTimeout(r, 3300));
+  await message(chrome, "getState");
+  assert.equal(jarValue("__Secure-next-auth.session-token.0"), dToken, "D's own session is back");
+  assert.match(jarValue("__Secure-next-auth.session-token.1"), /^GPT-D-1/);
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.C });
+  assert.equal(jarValue("__Secure-next-auth.session-token.0"), "GPT-C-0-late", "C kept its renewal");
+});
+
 test("no cookie value ever reached the console", () => {
   const all = logged.join("\n");
   for (const s of SECRETS) assert.ok(!all.includes(s), `${s} leaked to the console`);

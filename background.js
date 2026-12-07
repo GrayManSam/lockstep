@@ -14,6 +14,7 @@
 import {
   clearCookies,
   isLoggedIn,
+  liveSessionCookies,
   liveSessionHash,
   liveWorkspace,
   logCookieNames,
@@ -236,18 +237,20 @@ async function liveSessionBelongsTo(id, account, { confirm = false } = {}) {
   const svc = service(id);
   if (!account || !(await isLoggedIn(svc))) return false;
   if (account.sessionHash && account.sessionHash === (await liveSessionHash(svc))) return true;
-  const org = await liveWorkspace(svc);
-  if (account.orgUuid && org && account.orgUuid !== org) return false;
   if (!svc.workspaceCookie) {
     // Grok has no workspace cookie to rule anyone out, so a session that isn't
     // the one saved counts as this account only when the site names the same email.
     const { email } = await probeIdentity(id);
     return Boolean(email && account.email && sameEmail(email, account.email));
   }
+  // The site's own answer decides first: changing organization or workspace on
+  // the site changes its cookie, and must not stop a renewed session being saved.
   if (confirm && account.email) {
     const { email } = await probeIdentity(id);
     if (email) return sameEmail(email, account.email);
   }
+  const org = await liveWorkspace(svc);
+  if (account.orgUuid && org && account.orgUuid !== org) return false;
   return true;
 }
 
@@ -515,6 +518,7 @@ async function switchTo(id, accountId, source = "user") {
   }
 
   const exclude = excludeFor(state, id);
+  lastSwitch[id] = { from: current?.id || null, to: accountId, at: Date.now() };
   await clearCookies(svc, exclude, scopeFor(state, id));
   const failed = await writeCookies(targetCookies, exclude, svc, scopeFor(state, id));
   logCookieNames(`restored ${svc.label} "${target.label}"`, targetCookies);
@@ -1086,11 +1090,15 @@ async function onBridgeMessage(msg) {
       });
       break;
     case "active": {
+      // cswap can move several times in a row; switch the browser to where it
+      // settles. Numbered on arrival, so an older report never overwrites a newer one.
+      const report = ++cswapReports;
       const before = (await bridgeStatus()).cswap;
+      if (report !== cswapReports) break;
       const cswap = pickAccount(msg);
       await patchBridgeStatus({ cswap, error: null });
       if (!sameEmail(before?.email, cswap.email)) console.info("[Lockstep] cswap is on account", cswap.number);
-      await exclusive(() => followCswap());
+      await exclusive(() => (report === cswapReports ? followCswap() : null));
       break;
     }
     case "cli": {
@@ -1330,6 +1338,81 @@ async function sessionServiceOf(cookie) {
   const id = SERVICE_IDS.find((x) => isSessionCookie(SERVICES[x], cookie));
   if (!id) return null;
   return usable(await getState(), id) ? id : null;
+}
+
+/* ----------------------------------------------- keeping saved copies fresh --- */
+
+// Sites renew their login cookie while a session is used and stop accepting the
+// old value. A saved copy that misses a renewal is dead the next time it is
+// restored, so save each renewal as it happens.
+const RENEW_SETTLE_MS = 3000;
+// A reply to a tab still loading as the previous account can land its renewed
+// login cookie after a switch. Within this long, it is put where it belongs.
+const LATE_REPLY_MS = 30_000;
+const lastSwitch = {}; // service -> { from, to, at } of Lockstep's last switch there
+const renewTimers = {};
+let cswapReports = 0;
+
+chrome.cookies.onChanged.addListener(async ({ cookie, removed }) => {
+  if (removed) return;
+  const id = await sessionServiceOf(cookie);
+  if (!id) return;
+  clearTimeout(renewTimers[id]);
+  renewTimers[id] = setTimeout(() => {
+    exclusive(() => keepLiveSessionSaved(id)).catch((err) =>
+      console.warn("[Lockstep] could not save a renewed sign-in:", err?.message || err)
+    );
+  }, RENEW_SETTLE_MS);
+});
+
+/** Saves a renewed login cookie into the account it belongs to. */
+async function keepLiveSessionSaved(id) {
+  const svc = service(id);
+  if ((await addingNow())?.service === id) return; // Add account saves it
+  const state = await getState();
+  if (!usable(state, id) || !(await isLoggedIn(svc))) return;
+  const hash = await liveSessionHash(svc);
+  const box = slot(state, id);
+  if (box.accounts.some((a) => a.sessionHash === hash)) return; // already saved
+  const active = box.accounts.find((a) => a.id === box.activeId);
+  if (!active) return; // a login nobody saved: the popup offers to save it
+  if (!(await isUnlocked(state))) {
+    console.info(`[Lockstep] ${svc.site} renewed a sign-in while locked; unlock to keep the saved copy current`);
+    return;
+  }
+  const { email } = await probeIdentity(id);
+  if (!email) return; // can't tell whose it is: leave every copy as it is
+
+  if (active.email && sameEmail(email, active.email)) {
+    await snapshotInto(state, id, active);
+    await setState(state);
+    console.info(`[Lockstep] saved the renewed ${svc.label} sign-in of`, active.label);
+    return;
+  }
+
+  // The previous account's renewal, arriving just after a switch.
+  const last = lastSwitch[id];
+  const from =
+    last && last.to === active.id && Date.now() - last.at < LATE_REPLY_MS
+      ? box.accounts.find((a) => a.id === last.from)
+      : null;
+  if (!from || !from.email || !sameEmail(email, from.email)) return;
+  const live = await liveSessionCookies(svc);
+  const saved = await readProfileCookies(state, from);
+  await writeProfileCookies(state, from, [...saved.filter((c) => !isSessionCookie(svc, c)), ...live]);
+  from.sessionHash = hash;
+  from.savedAt = Date.now();
+  from.needsRelogin = false;
+  delete from.endedAt;
+  // Put the current account's own login cookies back.
+  const own = (await readProfileCookies(state, active)).filter((c) => isSessionCookie(svc, c));
+  for (const cookie of live) {
+    await chrome.cookies.remove({ url: `https://${cookie.domain.replace(/^\./, "")}${cookie.path || "/"}`, name: cookie.name, storeId: cookie.storeId }).catch(() => {});
+  }
+  await writeCookies(own, excludeFor(state, id), svc, scopeFor(state, id));
+  await setState(state);
+  await reloadTabs(id);
+  console.info(`[Lockstep] kept ${from.label}'s renewed ${svc.label} sign-in, which arrived after the switch to`, active.label);
 }
 
 // The site ended the sign-in: "Log out" on the site (or the session simply
