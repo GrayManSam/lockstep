@@ -414,8 +414,10 @@ class CliParsingTest(unittest.TestCase):
                  "usedPercent": 38, "status": "ready"},
                 {"profile": "gone", "email": None, "usedPercent": None, "status": None},
             ],
+            "reverted": None,
         })
-        self.assertEqual(grok, {"service": "grok", "found": True, "active": None, "profiles": []})
+        self.assertEqual(grok, {"service": "grok", "found": True, "active": None, "profiles": [],
+                                "reverted": None})
 
     def test_firstchair_failure_reported_once(self) -> None:
         sent: list[dict] = []
@@ -568,6 +570,24 @@ class CliProcessTest(unittest.TestCase):
             self.assertIn(why, answer["error"])
         self.assertNotIn(SECRET.encode(), b"".join(self.raw))
 
+    def test_a_running_session_that_writes_its_old_login_back_is_reported(self) -> None:
+        record = Path(self.env["XDG_STATE_HOME"]) / "firstchair/accounts/codex/.last-use.json"
+        # First Chair switched the default from Ada to Bo (profile personal)...
+        record.write_text(json.dumps({"at": 1, "profile": "personal", "email": "bo.sample@example.org",
+                                      "previous": {"profile": None, "email": "ada.tester@example.com"},
+                                      "token": SECRET}))
+        # ...and a Codex that was still running put Ada back: the default is Ada again.
+        self.start()
+        chatgpt = self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "chatgpt")
+        self.assertEqual(chatgpt["reverted"], {"email": "ada.tester@example.com",
+                                               "target": "bo.sample@example.org", "profile": "personal"})
+        # Back on Bo: no longer reverted. Someone else entirely: a deliberate login, not a revert.
+        write_codex(self.codex, {"email": "bo.sample@example.org"})
+        self.assertIsNone(self.recv_until(lambda m: m["type"] == "cli")["reverted"])
+        write_codex(self.codex, {"email": "dee.sample@example.com"})
+        self.assertIsNone(self.recv_until(lambda m: m["type"] == "cli")["reverted"])
+        self.assertNotIn(SECRET.encode(), b"".join(self.raw))
+
     def test_firstchair_prints_garbage(self) -> None:
         self.start(FAKE_FC_MODE="garbage")
         self.assertTrue(self.recv()["firstchairFound"])
@@ -591,7 +611,7 @@ class CliProcessTest(unittest.TestCase):
         for service in ("chatgpt", "grok"):
             msg = self.recv()
             self.assertEqual(msg, {"type": "cli", "service": service, "found": False,
-                                   "active": None, "profiles": []})
+                                   "active": None, "profiles": [], "reverted": None})
         self.send({"cmd": "cli", "service": "grok", "reqId": 2})
         self.assertTrue(self.recv_until(lambda m: m.get("reqId") == 2)["ok"])
 

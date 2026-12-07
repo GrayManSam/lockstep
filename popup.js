@@ -101,7 +101,7 @@ function render(v) {
       `${svc.domains.join(" and ")} sign-ins. Nothing leaves this computer.`;
     $("enable-btn").textContent = `Turn on ${svc.label}`;
   }
-  for (const id of ["sync", "sync-now", "save-form", "filter", "empty", "cswap-only", "tip-logout"]) {
+  for (const id of ["sync", "sync-now", "reapply", "save-form", "filter", "empty", "cswap-only", "tip-logout"]) {
     if (!on) $(id).hidden = true;
   }
   document.querySelector("footer").hidden = !on;
@@ -115,8 +115,13 @@ function render(v) {
     $("sync").className = `sync ${sync.level}`;
   }
 
+  // A running session undid a First Chair switch: put the CLI back rather than drag the browser along.
+  const revert = current === "claude" || !bridge?.connected ? null : bridge.cli?.[current]?.reverted;
+  $("reapply").hidden = locked || !revert;
+  if (revert) $("reapply").textContent = `↺ Switch ${svc.cliName} back to ${revert.target}`;
+
   // Out of step with the CLI and able to fix it: offer the one-click catch-up.
-  const behind = behindCli(v, box, live);
+  const behind = revert ? null : behindCli(v, box, live);
   $("sync-now").hidden = locked || !behind;
   if (behind) {
     $("sync-now").textContent =
@@ -327,6 +332,7 @@ $("save-form").addEventListener("submit", (e) => {
 
 $("refresh").addEventListener("click", () => run(() => act("refreshActive")));
 $("sync-now").addEventListener("click", () => run(() => act("followNow"), { closeAfter: true }));
+$("reapply").addEventListener("click", () => run(() => act("reapplyCli")));
 $("add-account").addEventListener("click", () => run(() => act("addAccount")));
 $("manage").addEventListener("click", () => chrome.runtime.openOptionsPage());
 $("open-claude").addEventListener("click", () => act("openSite").then(() => window.close()));

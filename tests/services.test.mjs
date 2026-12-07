@@ -280,6 +280,43 @@ test("reverse sync: a ChatGPT click asks First Chair to switch Codex, and the ec
   await turnOn("chatgpt", { reverseSync: false });
 });
 
+test("a running Codex that writes its old login back doesn't drag the browser along; Switch back repairs it", async () => {
+  const port = chrome._port();
+  await turnOn("chatgpt", { follow: true });
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.D });
+  // First Chair switched Codex from C to D; a Codex still running put C back.
+  port._emit({
+    type: "cli",
+    service: "chatgpt",
+    found: true,
+    active: { email: PEOPLE.C.email },
+    profiles: [],
+    reverted: { email: PEOPLE.C.email, target: PEOPLE.D.email, profile: "home", token: "ACCESS-TOKEN" }
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  let v = await message(chrome, "getState");
+  assert.equal(v.state.services.chatgpt.activeId, ids.D, "the browser held still");
+  assert.match(v.bridge.followNotes.chatgpt, /still running put cleo.sample@example.com back/);
+  assert.deepEqual(v.bridge.cli.chatgpt.reverted, { email: PEOPLE.C.email, target: PEOPLE.D.email, profile: "home" });
+
+  const answered = (async () => {
+    for (let i = 0; i < 100; i++) {
+      const req = port.sent.find((m) => m.cmd === "use" && !m.answered);
+      if (req) {
+        req.answered = true;
+        port._emit({ type: "result", reqId: req.reqId, cmd: "use", ok: true, profile: "home", already: false });
+        return req;
+      }
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    return null;
+  })();
+  v = await message(chrome, "reapplyCli", { service: "chatgpt" });
+  assert.equal((await answered).email, PEOPLE.D.email, "First Chair is asked to put D back");
+  assert.match(v.note, /Codex is back on dev.tester@example.org/);
+  await assert.rejects(message(chrome, "reapplyCli", { service: "claude" }), /cswap/);
+});
+
 test("lock, backup and handover carry every service", async () => {
   await message(chrome, "enableLock", { passphrase: "services pass 1" });
   for (const s of SECRETS) assert.ok(!stored().includes(s), `${s} encrypted at rest`);

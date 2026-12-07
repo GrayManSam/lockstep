@@ -27,6 +27,9 @@ Host -> extension
       again whenever it changes. "found" is true when firstchair or the
       service's default CLI home exists. "active" is the default CLI sign-in
       ($CODEX_HOME or ~/.codex for chatgpt, $GROK_HOME or ~/.grok for grok).
+      "reverted" is {"email", "target", "profile"} when that sign-in has gone
+      back to the one `firstchair auth use` replaced (a session that was still
+      running wrote its old login back), else null.
       firstchair runs at most once a minute, never with --refresh.
   {"type": "result", "reqId": 1, "ok": true, ...}
 
@@ -241,6 +244,33 @@ def profile_home(provider: str, profile: str) -> str | None:
     return os.path.join(state, "firstchair", "accounts", provider, profile)
 
 
+def last_use(provider: str) -> dict[str, Any] | None:
+    """First Chair's record of its last `auth use` (names and emails only), or None."""
+    home = profile_home(provider, "x")
+    if not home:
+        return None
+    data = _read_json(os.path.join(os.path.dirname(home), ".last-use.json"))
+    if not isinstance(data, dict):
+        return None
+    previous = data.get("previous") if isinstance(data.get("previous"), dict) else {}
+    profile = data.get("profile")
+    return {
+        "profile": profile if isinstance(profile, str) and PROFILE_NAME.fullmatch(profile) else None,
+        "email": clean_email(data.get("email")),
+        "previousEmail": clean_email(previous.get("email")),
+    }
+
+
+def reverted(active_email: str | None, record: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The default sign-in went back to the one `auth use` replaced: a running session wrote it back."""
+    if not active_email or not record or not record["email"] or not record["previousEmail"]:
+        return None
+    now = active_email.lower()
+    if now == record["previousEmail"].lower() and now != record["email"].lower():
+        return {"email": active_email, "target": record["email"], "profile": record["profile"]}
+    return None
+
+
 def _read_json(path: str) -> Any:
     try:
         with open(path, "rb") as handle:
@@ -413,6 +443,7 @@ class Bridge:
             "found": bool(self.firstchair) or os.path.isdir(home),
             "active": {"email": email} if email else None,
             "profiles": profiles,
+            "reverted": reverted(email, last_use(provider)),
         }
 
     def publish_cli(self, force: bool = False) -> None:

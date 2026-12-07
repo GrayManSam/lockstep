@@ -945,6 +945,17 @@ async function followCliOnce(id, force) {
     return null;
   }
 
+  // Don't follow a login a stale session put back: that would undo the switch in the browser too.
+  const revert = id === "claude" ? null : (await bridgeStatus()).cli?.[id]?.reverted;
+  if (!force && revert && sameEmail(revert.email, cli.email)) {
+    await setFollowNote(
+      id,
+      `A ${svc.cliName} session that was still running put ${revert.email} back. ` +
+        `Quit the ${svc.cliName} sessions on the default sign-in, then switch it back.`
+    );
+    return null;
+  }
+
   const box = slot(state, id);
   const target = findByIdentity(box, cli.email, cli.orgUuid);
   if (!target) {
@@ -982,7 +993,16 @@ function pickCli(msg) {
       email: pickEmail(p?.email),
       usedPercent: pickPercent(p?.usedPercent),
       status: str(p?.status, 30)
-    }))
+    })),
+    // A session that was still running wrote its old login back over a First Chair switch.
+    reverted:
+      pickEmail(msg?.reverted?.email) && pickEmail(msg?.reverted?.target)
+        ? {
+            email: pickEmail(msg.reverted.email),
+            target: pickEmail(msg.reverted.target),
+            profile: str(msg.reverted.profile, 40)
+          }
+        : null
   };
 }
 
@@ -1049,6 +1069,19 @@ async function refreshCswapAccounts() {
     await patchBridgeStatus({ error: err.message });
   }
   return viewModel();
+}
+
+/** Puts back the First Chair switch that a running session undid. */
+async function reapplyCli(id) {
+  const svc = service(id);
+  if (id === "claude") throw new Error("Claude switches through cswap.");
+  const revert = (await bridgeStatus()).cli?.[id]?.reverted;
+  if (!revert || !bridgeConnected()) throw new Error(`Nothing to switch back: ${svc.cliName} is where First Chair left it.`);
+  await chrome.storage.session.set({ [GUARD_KEY]: { email: revert.target, until: Date.now() + 30_000, service: id } });
+  const res = await requestBridge({ cmd: "use", service: id, email: revert.target }, 40_000);
+  if (!res.ok) throw new Error(`First Chair: ${res.error || "switch failed"}`);
+  await setFollowNote(id, null);
+  return viewModel({ note: `${svc.cliName} is back on ${revert.target}.` });
 }
 
 /** Asks the bridge for First Chair's profiles of one service. A 0.1 bridge just says no. */
@@ -1315,6 +1348,7 @@ const HANDLERS = {
   importBackup: ({ text, passphrase }) => exclusive(() => importBackup(text, passphrase)),
   refreshCswap: () => refreshCswapAccounts(),
   refreshCli: (msg) => refreshCli(svcOf(msg)),
+  reapplyCli: (msg) => exclusive(() => reapplyCli(svcOf(msg))),
   otherCopies: () => findOtherCopies().then((copies) => ({ copies })),
   takeOver: () => exclusive(() => takeOverFromOtherCopy()),
   removeSelf: () => chrome.management.uninstallSelf({ showConfirmDialog: true }).then(() => null),

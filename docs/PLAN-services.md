@@ -110,3 +110,20 @@ new required access. So:
   justifications and the screenshots in the same commit.
 - If the review is still open when 0.3.0 is ready, leave it alone. Cancelling it
   to resubmit would restart the wait.
+
+## Edge case: a running session undoes a switch
+
+A Codex or Grok session already running on the default sign-in keeps its account
+in memory. When it renews its tokens it may write them back, quietly reverting a
+`firstchair auth use`. A browser that follows would then be dragged back as well.
+
+1. **Prevent (First Chair):** `auth use` looks for provider processes on the
+   default home (Linux: `/proc/<pid>/environ`; macOS: `ps -E`, best effort). It
+   refuses without `--force` and names them.
+2. **Remember (First Chair):** each switch writes
+   `<accounts>/<provider>/.last-use.json` (target, previous, time; no tokens).
+   `auth current` reports `reverted` and `running`.
+3. **Hold still (Lockstep):** the bridge reports `reverted` when the default goes
+   back to the login First Chair replaced. The extension does not follow it, and
+   the popup offers **Switch back**. That re-runs `auth use`, whose write-back
+   also saves the reverting session's fresher token into its own profile.
