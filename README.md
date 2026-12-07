@@ -1,122 +1,285 @@
-# Claude Switch Account
-
-Browser extension (Manifest V3) to keep **several claude.ai accounts** side by side and switch between them **in one click** — no logging out and back in every time.
-
-[![build](https://github.com/Smeagolworms4/claude-switch-account/actions/workflows/build.yml/badge.svg)](https://github.com/Smeagolworms4/claude-switch-account/actions/workflows/build.yml)
-
-[!["Buy Me A Coffee"](https://raw.githubusercontent.com/Smeagolworms4/donate-assets/master/coffee.png)](https://www.buymeacoffee.com/smeagolworms4)
-[!["Buy Me A Coffee"](https://raw.githubusercontent.com/Smeagolworms4/donate-assets/master/paypal.png)](https://www.paypal.com/donate/?business=SURRPGEXF4YVU&no_recurring=0&item_name=Hello%2C+I%27m+SmeagolWorms4.+For+my+open+source+projects.%0AThanks+you+very+mutch+%21%21%21&currency_code=EUR)
-
-**English** · [Français](README.fr.md)
-
 <p align="center">
-  <img src="docs/screenshot.png" alt="The extension popup listing three saved accounts, with the active one highlighted" width="380">
+  <img src="docs/assets/banner.svg" alt="Lockstep: a terminal runs cswap switch 5, and the browser follows to account 5" width="760">
 </p>
 
----
+# Lockstep
 
-## How it works
+**Keep your browser's Claude account in step with Claude Code's.**
 
-claude.ai authentication lives in cookies (`sessionKey` chief among them). The extension:
+Lockstep is a Chrome and Brave extension for people with more than one
+Claude account. It saves each account's claude.ai login once, then switches
+between them in one click, without logging out and back in.
 
-1. **snapshots** every `claude.ai` / `anthropic.com` cookie into a profile;
-2. fetches the account **name and e-mail** from the claude.ai API to label it automatically;
-3. on switching: re-saves the current session (the `sessionKey` rotates), clears the jar, restores the target profile's cookies, then reloads any open claude.ai tab.
+If you use [cswap](https://github.com/realiti4/claude-swap) to move Claude
+Code between accounts, Lockstep follows it. When cswap switches, the browser
+switches to the same account and Claude in Chrome restarts on it, so Claude
+Code's browser tools keep working.
 
-Everything stays **local** in `chrome.storage.local`. No server, no telemetry, no passwords — only the cookies your browser already holds.
+Everything stays on your computer. There's no server, no sign-up and no
+remote code.
+
+<p align="center">
+  <img src="docs/assets/popup.png" alt="The Lockstep popup: Claude Code and the browser both on account 3, a list of saved accounts with their cswap numbers, one flagged as needing a new login, and a cswap account with no browser session yet" width="360">
+</p>
+
+> Early software (`0.1.0`). Tested on Brave for Linux with Claude in Chrome
+> 1.0.110 and cswap 1.2.0. Chrome, Chromium and macOS should work the same
+> way but haven't been tested yet. The Windows installer is untested.
+
+## Contents
+
+- [Why](#why)
+- [Install](#install)
+- [Add your accounts](#add-your-accounts)
+- [Switch accounts](#switch-accounts)
+- [Follow cswap](#follow-cswap)
+- [Lock and backups](#lock-and-backups)
+- [Safety and privacy](#safety-and-privacy)
+- [Troubleshooting](#troubleshooting)
+- [Where things are kept](#where-things-are-kept)
+- [Development](#development)
+- [Credits](#credits)
+
+## Why
+
+claude.ai has no account switcher. Changing accounts means logging out,
+logging in and waiting for an email code, every time.
+
+It gets worse with Claude Code. Its browser tools go through Anthropic's
+Claude in Chrome extension, and that only pairs with Claude Code when both
+are signed in to the same account. Claude in Chrome has no account setting
+of its own: it uses whatever account claude.ai is logged in to. So when cswap
+moves Claude Code to another account, by hand or with `cswap auto`, the
+browser tools stop working until you log the browser in to the same account.
+
+Lockstep closes that gap. It keeps a copy of each account's claude.ai session
+and swaps the right one in when cswap switches.
 
 ## Install
 
-### From a release
+**1. The extension.** Download this repository (`git clone` or **Code → Download
+ZIP**), then:
 
-1. Download the `.zip` from [Releases](https://github.com/Smeagolworms4/claude-switch-account/releases) and unzip it.
-2. Open `chrome://extensions` (or `brave://extensions`, `edge://extensions`).
-3. Enable **Developer mode**.
-4. **Load unpacked** → pick the unzipped folder.
+1. Open `chrome://extensions` (or `brave://extensions`).
+2. Turn on **Developer mode** (top right).
+3. Click **Load unpacked** and pick the repository folder.
+4. Pin Lockstep from the puzzle-piece menu.
 
-### From source
+The extension's ID is always `gnchncfdfflcghlhhccjdlgjkmjfgcba`: it is fixed
+by the key in `manifest.json`, so it's the same in every browser.
 
-```bash
-git clone https://github.com/Smeagolworms4/claude-switch-account.git
-cd claude-switch-account
+**2. The cswap bridge** (only if you use cswap). It's a small Python script,
+standard library only, that lets the extension read which account cswap has
+active:
+
+```sh
+bridge/install.sh              # Linux and macOS: Chrome, Chromium and Brave
+bridge/install.sh --uninstall
 ```
 
-Then load the folder directly with **Load unpacked**. There is no build step: plain JS, zero dependencies.
+```powershell
+powershell -ExecutionPolicy Bypass -File bridge\install.ps1   # Windows (untested)
+```
 
-## Usage
+The installer copies the bridge into `~/.local/share/lockstep/`
+(`~/Library/Application Support/lockstep/` on macOS) and registers it for
+Lockstep's ID only, so no other extension can talk to it. Run it again after
+you update Lockstep, then reload the extension.
 
-| Action | Effect |
+**3. Turn the lock on.** Open the popup, click ⚙, and set a passphrase. See
+[Lock and backups](#lock-and-backups).
+
+## Add your accounts
+
+For each account:
+
+1. Click **⇥ Add account**. Lockstep saves the account you're on, logs the
+   browser out of claude.ai *locally*, and opens the login page.
+2. Log in to the next account as usual.
+3. Lockstep saves the new session by itself a few seconds after the login
+   finishes. The badge shows the account's initials.
+
+The name and email come from claude.ai. You can rename an account, change its
+color or drag it into a new order on the settings page.
+
+> **Never click "Log out" on claude.ai for an account you've saved.** That
+> ends the session on Anthropic's side, and Lockstep's saved copy stops
+> working. Use **Add account** instead. It only clears cookies in your browser.
+
+## Switch accounts
+
+- **Click an account** in the popup. Every open claude.ai tab reloads on the
+  new account.
+- **Alt+Shift+C** moves to the next account in your order. Change the key at
+  `chrome://extensions/shortcuts`.
+- **The badge** shows the active account's initials in its color. `!` means
+  that account's session has expired (log in again with Add account), and
+  `NEW` means a fresh login is waiting to be saved.
+
+claude.ai renews its session cookie from time to time. Lockstep saves the
+account you're leaving just before every switch, so the copy it keeps is
+always current. **↻ Update current** does the same by hand.
+
+## Follow cswap
+
+With the bridge installed, the top of the popup shows both sides:
+
+```
+Claude Code: acct 3 · Browser: acct 3 ✓
+```
+
+How it works:
+
+```
+cswap ──status──▶ cswap bridge ──native messaging──▶ Lockstep
+                  polls `cswap status --json`         restores that account's session,
+                  every 2.5 s; sends only the         restarts Claude in Chrome,
+                  number, email and organization      reloads claude.ai tabs
+```
+
+Lockstep matches its saved accounts to cswap's by email, plus organization
+when both sides know it. A saved account that cswap doesn't know shows **not
+in cswap**. A cswap account with no browser session is listed under the
+others with **click to add it**.
+
+The bridge uses only cswap's documented `status --json`, `list --json` and
+`switch --json`, so cswap needs no changes or plug-ins.
+
+Settings (⚙ → Claude Code sync):
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Connect to the local cswap bridge | on | Shows the sync line and lists cswap's accounts |
+| Follow cswap | on | When cswap's active account changes, switch the browser to the same account |
+| Restart Claude in Chrome after every switch | on | Turns Claude in Chrome off and on so it picks up the new login |
+| Also run `cswap switch` when I switch in the browser | off | One click in the popup moves Claude Code too |
+| Claude in Chrome extension ID | `fcoeoabgfenejglbffodgkkbkcdhcgfn` | The Chrome Web Store ID. Brave uses the same one |
+
+**What we measured.** Two round trips (`cswap switch 2`, then `cswap switch 3`)
+on Brave for Linux: each time the browser followed, Claude in Chrome
+restarted, and Claude Code's browser tools reconnected by themselves. No
+`/chrome` → Reconnect was needed. That's why the restart is on by default.
+
+**Limits.**
+
+- Lockstep follows cswap's **default** account only. A terminal started with
+  `cswap run N` uses its own account and isn't tracked.
+- While the lock is on and locked, Lockstep can't read the saved sessions, so
+  it can't follow. The popup says so, and it catches up as soon as you unlock.
+- Switching in the browser doesn't move Claude Code unless you turn on the
+  reverse setting above.
+
+## Lock and backups
+
+**The passphrase lock** encrypts every saved session:
+
+- Your passphrase becomes a key through PBKDF2-SHA-256 with 600,000
+  iterations and a random salt. That key encrypts each account's cookies with
+  AES-GCM-256 and a fresh random IV.
+- The unlocked key lives in the browser's session storage, which is kept in
+  memory and cleared when the browser closes, so you unlock once per browser
+  session.
+- A wrong passphrase fails before anything changes. Changing the passphrase
+  re-encrypts everything; turning the lock off decrypts it back.
+
+Without the lock, anyone who can read your browser profile folder can read
+the saved sessions. With 3 or more accounts, turn it on.
+
+**Backups** are always encrypted, with a passphrase you choose when you export
+(it can differ from the lock's). Names and emails are inside the encrypted
+part too. There is no plaintext export. Import merges by email, so you can
+restore onto a browser that already has some accounts.
+
+<p align="center">
+  <img src="docs/assets/popup-locked.png" alt="The popup while locked: a passphrase field and an Unlock button" width="360">
+</p>
+
+## Safety and privacy
+
+- **Local only.** Saved sessions stay in `chrome.storage.local` on your
+  computer. They're never synced to a Google or Brave account and never sent
+  anywhere.
+- **Two kinds of request.** Lockstep asks claude.ai itself for the name and
+  email of an account you're saving, and talks to the local bridge. Only
+  account numbers, emails, organization ids and switch results cross the
+  bridge. Never a cookie or a token, in either direction.
+- **No cookie values in logs.** Lockstep logs cookie *names* when it saves an
+  account, so you can see what claude.ai uses. Values never reach the console.
+- **Claude in Chrome's own data is left alone.** Lockstep writes claude.ai's
+  cookies, then restarts Claude in Chrome; it never reads or changes that
+  extension's storage. Cloudflare's cookies (`cf_clearance`, `__cf_bm`) are
+  left alone too; you can add names to that list in the settings.
+- **Small permission set:** `cookies`, `storage` and `tabs` to swap sessions
+  and reload tabs, `nativeMessaging` for the bridge, `management` only to
+  restart Claude in Chrome, and access to claude.ai and anthropic.com. No
+  access to other sites, no content scripts, no remote code.
+
+The full policy is in [PRIVACY.md](PRIVACY.md).
+
+## Troubleshooting
+
+| What you see | What to do |
 | --- | --- |
-| **＋ Save current session** | Adds the logged-in account to the list (name + e-mail detected automatically) |
-| **Click an account** | Switches to it and reloads claude.ai tabs |
-| **⇥ New login** | Clears the session without deleting profiles — to add another account |
-| **↻ Refresh active account** | Re-saves the active account's cookies (handy after re-authenticating) |
-| **✎ / 🗑** | Rename / delete a profile |
+| "cswap bridge not connected" | Run `bridge/install.sh`, then reload the extension. If it still fails, the error after the colon says why (for example, the host isn't registered for this browser) |
+| "The bridge runs, but it cannot find cswap" | Install cswap, or run the installer again from a shell where `cswap` is on your PATH |
+| Claude Code's browser tools say "not connected" after a switch | Check the popup's sync line shows ✓. If it does, run `/chrome` in Claude Code and choose Reconnect |
+| An account shows **needs re-login** | Its session expired or was logged out. Click **Add account**, log in to it again, and it's saved over the old copy |
+| "No claude.ai session in this browser" | claude.ai is logged out in this browser. A tab can still *look* logged in until it reloads. Click an account to restore it |
+| "Locked" | Enter your passphrase. The key is forgotten when the browser closes or the extension reloads |
 
-### Adding a second account
+## Where things are kept
 
-1. Log into account A on claude.ai → **＋ Save current session**.
-2. **⇥ New login** → log into account B.
-3. **＋ Save current session**.
-4. Both accounts now sit in the list; one click switches between them.
-
-## Languages
-
-UI translated through `chrome.i18n`, auto-selected from the browser language:
-
-🇬🇧 English (default) · 🇫🇷 Français · 🇩🇪 Deutsch · 🇪🇸 Español · 🇮🇹 Italiano · 🇵🇹 Português
-
-Adding a language = copy `_locales/en/messages.json` to `_locales/<code>/messages.json`. CI enforces that every locale carries exactly the same keys.
+| What | Where |
+| --- | --- |
+| Saved accounts and settings | The extension's `chrome.storage.local`, in your browser profile |
+| Unlocked key | `chrome.storage.session`, in memory only |
+| Bridge | `~/.local/share/lockstep/` (macOS: `~/Library/Application Support/lockstep/`, Windows: `%LOCALAPPDATA%\lockstep\`) |
+| Bridge registration | The browser's `NativeMessagingHosts/io.github.graymansam.lockstep.json` (Windows: the registry under `HKCU\Software\…\NativeMessagingHosts`) |
 
 ## Development
 
-```
-manifest.json          # MV3, cookies/storage/tabs permissions
-background.js          # service worker: cookie snapshot / clear / restore
-popup.html/.css/.js    # account list UI
-_locales/<lang>/       # translations
-icons/                 # generated icons
-tools/build.sh         # produces dist/claude-switch-account-<version>.zip
-tools/make-icons.py    # regenerates the icons (needs Pillow)
-```
+Plain Manifest V3 and vanilla JavaScript: there is no build step. Load the
+folder unpacked and reload it after a change.
 
-```bash
-bash tools/build.sh          # package
-python3 tools/make-icons.py  # regenerate icons
+```sh
+node --test tests/extension.test.mjs     # the service worker against a fake chrome.* API
+python3 -m unittest discover -s tests    # the bridge against a fake cswap
+node tools/screenshots.mjs               # README screenshots, made-up accounts only
+tools/build.sh                           # tests, then dist/lockstep-<version>.zip
 ```
 
-### CI
+The tests use made-up accounts only. They cover:
 
-`.github/workflows/build.yml` runs on every push, PR and tag:
+- saving a session and restoring it exactly (sameSite, host-only cookies, a
+  renewed session cookie)
+- never saving a manual login over the wrong account
+- flagging expired sessions
+- the lock: on, off, wrong passphrase, changed passphrase
+- encrypted export and import
+- following cswap, the reverse switch and its loop guard
+- the keyboard shortcut
+- that no cookie value reaches the console or crosses the bridge
 
-- validates the manifest and **translation key parity** across all locales;
-- checks JS syntax (`node --check`);
-- builds the zip and uploads it as a downloadable **artifact**;
-- on a `v*` tag: aligns `manifest.version` with the tag, creates the **GitHub release** with the zip attached, then publishes to the Chrome Web Store.
+| File | What it does |
+| --- | --- |
+| `background.js` | The service worker: save, switch, lock, backup, follow cswap |
+| `lib/cookies.js` | Read, clear and restore claude.ai cookies |
+| `lib/crypto.js` | PBKDF2 and AES-GCM, WebCrypto only |
+| `lib/storage.js` | Saved accounts and settings |
+| `lib/bridge.js` | The native messaging port to the bridge |
+| `popup.*`, `options.*` | The popup and the settings page |
+| `bridge/` | The cswap bridge and its installers |
 
-Cutting a release:
+## Credits
 
-```bash
-git tag v1.0.1 && git push origin v1.0.1
-```
+Lockstep started from Smeagolworms4's
+[Account Switcher for Claude](https://github.com/Smeagolworms4/claude-switch-account)
+(MIT), which worked out how to save and restore claude.ai sessions in an
+extension. Lockstep adds the cswap bridge, the lock, encrypted backups, the
+settings page, automatic saving and expiry detection.
+[cswap](https://github.com/realiti4/claude-swap) is realiti4's.
 
-The one-time setup for automated publishing is documented in
-[docs/PUBLISHING.md](docs/PUBLISHING.md).
+Lockstep is an independent project. It isn't made by or affiliated with
+Anthropic. Claude, Claude Code and Claude in Chrome are Anthropic's products.
 
-## Security & limitations
-
-- Session cookies are stored **in plaintext** in the extension's local storage — same as your browser's cookie jar. On a shared machine, delete the profiles before walking away.
-- Only one account is active **per browser profile** at a time: this is switching, not simultaneous isolation (for that, use Chrome profiles or Firefox containers).
-- Unofficial extension, unaffiliated with Anthropic.
-- Tested on Chrome / Brave / Edge. Firefox needs a manifest variant (`background.scripts`).
-
-## Support
-
-If this saves you time, coffee is appreciated:
-
-[!["Buy Me A Coffee"](https://raw.githubusercontent.com/Smeagolworms4/donate-assets/master/coffee.png)](https://www.buymeacoffee.com/smeagolworms4)
-[!["Buy Me A Coffee"](https://raw.githubusercontent.com/Smeagolworms4/donate-assets/master/paypal.png)](https://www.paypal.com/donate/?business=SURRPGEXF4YVU&no_recurring=0&item_name=Hello%2C+I%27m+SmeagolWorms4.+For+my+open+source+projects.%0AThanks+you+very+mutch+%21%21%21&currency_code=EUR)
-
-## License
-
-MIT
+MIT licensed: see [LICENSE](LICENSE).

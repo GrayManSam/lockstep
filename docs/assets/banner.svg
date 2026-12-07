@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="200" viewBox="0 0 760 200" role="img" aria-label="Lockstep: a terminal runs cswap switch 5, and the browser follows to account 5">
+  <rect width="760" height="200" rx="18" fill="#1f1e1d"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15">
+    <!-- terminal -->
+    <rect x="36" y="56" width="270" height="88" rx="10" fill="#262523" stroke="#3a3835"/>
+    <circle cx="56" cy="74" r="4.5" fill="#c2687f"/><circle cx="72" cy="74" r="4.5" fill="#c9a227"/><circle cx="88" cy="74" r="4.5" fill="#5fa87c"/>
+    <text x="56" y="106" fill="#a3a09a">$</text>
+    <text x="72" y="106" fill="#f0eee6">cswap switch 5</text>
+    <text x="56" y="128" fill="#5fa87c">Switched to Account-5</text>
+    <!-- arrow -->
+    <path d="M330 100 H418" stroke="#d97757" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 9"/>
+    <path d="M414 90 L428 100 L414 110" fill="none" stroke="#d97757" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- browser -->
+    <rect x="452" y="44" width="272" height="112" rx="10" fill="#262523" stroke="#3a3835"/>
+    <rect x="452" y="44" width="272" height="26" rx="10" fill="#302e2c"/>
+    <rect x="466" y="52" width="150" height="10" rx="5" fill="#3a3835"/>
+    <circle cx="700" cy="57" r="9" fill="#5fa87c"/>
+    <text x="700" y="61.5" text-anchor="middle" font-size="10" font-weight="700" fill="#1f1e1d">R</text>
+    <rect x="468" y="84" width="240" height="26" rx="7" fill="#1f2f26" stroke="#2f5140"/>
+    <text x="588" y="101.5" text-anchor="middle" font-size="11.5" fill="#b6e6cb">Code: acct 5 · Browser: acct 5 ✓</text>
+    <text x="468" y="136" font-size="12.5" fill="#a3a09a">Claude in Chrome restarted</text>
+  </g>
+  <text x="380" y="34" text-anchor="middle" font-family="-apple-system, Segoe UI, Roboto, sans-serif" font-size="20" font-weight="700" fill="#f0eee6">Lockstep</text>
+  <text x="380" y="182" text-anchor="middle" font-family="-apple-system, Segoe UI, Roboto, sans-serif" font-size="13.5" fill="#a3a09a">Claude Code switches accounts. Your browser follows.</text>
+</svg>
