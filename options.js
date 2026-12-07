@@ -1,9 +1,14 @@
 /* Options: manage accounts, lock, backup, cswap sync, cookie exclusions. */
 
-import { cswapNumberFor, initials, send, syncLine } from "./lib/ui.js";
+import { SERVICES, OPTIONAL_SERVICE_IDS } from "./lib/services.js";
+import { boxFor, cliLine, cswapNumberFor, initials, liveFor, profileFor, send, syncLine } from "./lib/ui.js";
 
 const $ = (id) => document.getElementById(id);
 let view = null;
+let acctService = "claude"; // whose accounts the list shows
+
+const enabled = (v, id) => id === "claude" || Boolean(v.state.services?.[id]?.settings?.enabled);
+const act = (type, payload = {}) => send(type, { ...payload, service: acctService });
 
 function notify(message, ok = false) {
   const el = $("status");
@@ -27,9 +32,15 @@ async function run(action) {
 function renderAccounts(v) {
   const list = $("accounts");
   list.replaceChildren();
-  $("no-accounts").hidden = v.state.accounts.length > 0;
+  for (const opt of $("acct-service").options) {
+    opt.hidden = !enabled(v, opt.value) && !boxFor(v, opt.value).accounts.length;
+  }
+  $("acct-service").value = acctService;
+  const box = boxFor(v, acctService);
+  $("no-accounts").hidden = box.accounts.length > 0;
+  $("add-account").disabled = !enabled(v, acctService);
 
-  for (const account of v.state.accounts) {
+  for (const account of box.accounts) {
     const li = document.createElement("li");
     li.className = "acct";
     li.draggable = true;
@@ -43,7 +54,7 @@ function renderAccounts(v) {
     color.type = "color";
     color.value = account.color || "#d97757";
     color.title = "Badge color";
-    color.addEventListener("change", () => run(() => send("edit", { id: account.id, color: color.value })));
+    color.addEventListener("change", () => run(() => act("edit", { id: account.id, color: color.value })));
 
     const avatar = document.createElement("span");
     avatar.className = "avatar";
@@ -55,21 +66,27 @@ function renderAccounts(v) {
     label.value = account.label;
     label.maxLength = 60;
     label.title = "Name";
-    label.addEventListener("change", () => run(() => send("edit", { id: account.id, label: label.value })));
+    label.addEventListener("change", () => run(() => act("edit", { id: account.id, label: label.value })));
 
     const email = document.createElement("input");
     email.type = "text";
     email.value = account.email || "";
-    email.placeholder = "email (matches cswap)";
-    email.title = "Email: used to match this profile to a cswap account";
-    email.addEventListener("change", () => run(() => send("edit", { id: account.id, email: email.value })));
+    const cli = acctService === "claude" ? "cswap" : "First Chair";
+    email.placeholder = `email (matches ${cli})`;
+    email.title = `Email: used to match this profile to a ${cli} account`;
+    email.addEventListener("change", () => run(() => act("edit", { id: account.id, email: email.value })));
 
     const meta = document.createElement("span");
     meta.className = "meta";
     const bits = [];
-    const num = cswapNumberFor(account, v.bridge);
-    if (num != null) bits.push(`cswap #${num}`);
-    if (account.id === v.state.activeId && v.loggedIn) bits.push("active");
+    if (acctService === "claude") {
+      const num = cswapNumberFor(account, v.bridge);
+      if (num != null) bits.push(`cswap #${num}`);
+    } else {
+      const profile = profileFor(account, v, acctService);
+      if (profile) bits.push(`First Chair ${profile.profile}${profile.usedPercent != null ? ` (${profile.usedPercent}% used)` : ""}`);
+    }
+    if (account.id === box.activeId && liveFor(v, acctService).loggedIn) bits.push("active");
     if (account.needsRelogin) bits.push("needs re-login");
     if (account.savedAt) bits.push(`saved ${new Date(account.savedAt).toLocaleString()}`);
     meta.textContent = bits.join(" · ");
@@ -78,7 +95,7 @@ function renderAccounts(v) {
     del.className = "ghost danger";
     del.textContent = "Delete";
     del.addEventListener("click", () => {
-      if (del.dataset.armed) return run(() => send("remove", { id: account.id }));
+      if (del.dataset.armed) return run(() => act("remove", { id: account.id }));
       del.dataset.armed = "1";
       del.textContent = "Click again to delete";
       setTimeout(() => {
@@ -110,7 +127,7 @@ $("accounts").addEventListener("dragend", () => {
   dragging?.classList.remove("dragging");
   dragging = null;
   const ids = [...$("accounts").children].map((li) => li.dataset.id);
-  run(() => send("reorder", { ids }));
+  run(() => act("reorder", { ids }));
 });
 
 function renderLock(v) {
@@ -152,17 +169,94 @@ function renderBridgeLine(v) {
   $("bridge-state").textContent = lines.join(" ");
 }
 
+/** One block per optional service: on/off, follow, cookies to leave alone. */
+function renderServices(v) {
+  const root = $("services");
+  root.replaceChildren();
+  for (const id of OPTIONAL_SERVICE_IDS) {
+    const svc = SERVICES[id];
+    const s = v.state.services[id].settings;
+    const block = document.createElement("fieldset");
+    block.className = "service";
+    const legend = document.createElement("legend");
+    legend.textContent = svc.label;
+    const state = document.createElement("p");
+    state.className = "hint";
+    const n = v.state.services[id].accounts.length;
+    const line = s.enabled ? cliLine(v, id, svc) : null;
+    state.textContent = s.enabled
+      ? `On: ${n} account${n === 1 ? "" : "s"} saved.${line ? ` ${line.text}` : ""}`
+      : `Off.${n ? ` ${n} saved account${n === 1 ? " is" : "s are"} kept.` : ""}`;
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = s.enabled ? "ghost" : "primary";
+    toggle.textContent = s.enabled ? `Turn ${svc.label} off` : `Turn ${svc.label} on`;
+    toggle.addEventListener("click", () =>
+      run(async () => {
+        if (!s.enabled) {
+          const granted = await chrome.permissions.request({ origins: svc.origins });
+          if (!granted) throw new Error(`Chrome did not give Lockstep access to ${svc.site}.`);
+        }
+        const next = await send("setSettings", { settings: { services: { [id]: { enabled: !s.enabled } } } });
+        // Off means off: hand the site access back too. Saved accounts stay.
+        if (s.enabled) await chrome.permissions.remove({ origins: svc.origins }).catch(() => {});
+        return next;
+      })
+    );
+
+    const follow = document.createElement("label");
+    follow.className = "check";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = s.follow;
+    box.disabled = !s.enabled;
+    box.addEventListener("change", () =>
+      run(() => send("setSettings", { settings: { services: { [id]: { follow: box.checked } } } }))
+    );
+    follow.append(box, ` Follow ${svc.cliName}: switch the browser when ${svc.cliName}'s sign-in changes`);
+
+    const field = document.createElement("label");
+    field.className = "field";
+    field.textContent = "Cookie names to leave alone (one per line, prefix* allowed)";
+    const area = document.createElement("textarea");
+    area.rows = 3;
+    area.spellcheck = false;
+    area.value = s.exclude.join("\n");
+    field.append(area);
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "ghost";
+    save.textContent = "Save";
+    save.addEventListener("click", () =>
+      run(() =>
+        send("setSettings", { settings: { services: { [id]: { exclude: area.value.split(/\r?\n/) } } } }).then(
+          (nv) => ({ ...nv, note: `${svc.label} cookie exclusions saved.` })
+        )
+      )
+    );
+
+    block.append(legend, state, toggle, follow, field, save);
+    root.append(block);
+  }
+}
+
 function render(v) {
   view = v;
   renderAccounts(v);
   renderLock(v);
   renderSettings(v);
+  renderServices(v);
   if (v.note) notify(v.note, true);
 }
 
 /* ------------------------------------------------------------- events --- */
 
-$("add-account").addEventListener("click", () => run(() => send("addAccount")));
+$("add-account").addEventListener("click", () => run(() => act("addAccount")));
+$("acct-service").addEventListener("change", () => {
+  acctService = $("acct-service").value;
+  if (view) renderAccounts(view);
+});
 
 $("lock-on").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -209,7 +303,7 @@ $("export").addEventListener("submit", async (e) => {
     const url = URL.createObjectURL(new Blob([file], { type: "application/json" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `claude-accounts-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `lockstep-accounts-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
     notify(`Exported ${count} accounts, encrypted.`, true);

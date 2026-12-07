@@ -7,12 +7,21 @@
   </head>
   <body>
     <header>
-      <h1>Claude accounts</h1>
+      <nav id="tabs" class="tabs" role="tablist" aria-label="Service">
+        <button role="tab" data-service="claude">Claude</button>
+        <button role="tab" data-service="chatgpt">ChatGPT</button>
+        <button role="tab" data-service="grok">Grok</button>
+      </nav>
       <div class="head-actions">
         <button id="open-claude" class="ghost icon" title="Open claude.ai">↗</button>
         <button id="manage" class="ghost icon" title="Manage accounts and settings">⚙</button>
       </div>
     </header>
+
+    <div id="enable" class="tip ok" hidden>
+      <span id="enable-text"></span>
+      <button id="enable-btn" class="primary small"></button>
+    </div>
 
     <div id="sync" class="sync" hidden></div>
     <button id="sync-now" class="primary sync-now" hidden>⇄ Sync browser to Claude Code</button>
@@ -27,8 +36,8 @@
       <button id="take-over-btn" class="primary small">Copy them here</button>
     </div>
     <div id="tip-logout" class="tip" hidden>
-      <b>Switch here, don't log out.</b> Clicking <b>Log out</b> on claude.ai ends that
-      account's saved sign-in for good, and you'd have to sign in to it again.
+      <b>Switch here, don't log out.</b> Clicking <b>Log out</b> on <span class="site">claude.ai</span>
+      ends that account's saved sign-in for good, and you'd have to sign in to it again.
       <button id="tip-logout-ok" class="ghost small">Got it</button>
     </div>
 
@@ -43,7 +52,7 @@
     <form id="save-form" class="panel" hidden>
       <label for="save-label" id="save-title">Save the current session as:</label>
       <div class="row">
-        <input id="save-label" type="text" maxlength="60" placeholder="Name (blank = from claude.ai)" />
+        <input id="save-label" type="text" maxlength="60" placeholder="Name (blank = from the site)" />
         <button class="primary" type="submit">Save</button>
       </div>
     </form>
@@ -54,7 +63,7 @@
 
     <p id="empty" class="empty" hidden>
       <b>No account saved yet.</b><br />
-      Log in to claude.ai, then click “Save current session”.
+      Log in to <span class="site">claude.ai</span>, then click “Save current session”.
     </p>
 
     <ul id="cswap-only" class="list cswap-only" hidden></ul>

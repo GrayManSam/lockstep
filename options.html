@@ -11,12 +11,19 @@
       <div id="status" class="status" hidden role="status"></div>
 
       <p class="help">
-        Don't click <b>Log out</b> on claude.ai for a saved account: that ends the session on
-        Anthropic's side and the saved copy stops working. Use <b>Add account</b> instead.
+        Don't click <b>Log out</b> on claude.ai, chatgpt.com or grok.com for a saved account: that
+        ends the session on the service's side and the saved copy stops working. Use
+        <b>Add account</b> instead.
       </p>
 
       <section>
-        <h2>Accounts</h2>
+        <h2>Accounts
+          <select id="acct-service" aria-label="Service">
+            <option value="claude">Claude</option>
+            <option value="chatgpt">ChatGPT</option>
+            <option value="grok">Grok</option>
+          </select>
+        </h2>
         <p class="hint">Drag to reorder. The order is also the order of the Alt+Shift+C shortcut.</p>
         <ul id="accounts" class="accounts"></ul>
         <p id="no-accounts" class="hint" hidden>No account saved yet.</p>
@@ -88,7 +95,19 @@
       </section>
 
       <section>
-        <h2>Cookies</h2>
+        <h2>ChatGPT and Grok</h2>
+        <p class="hint">
+          Each one is off until you turn it on, which asks Chrome for that site. With the bridge
+          installed, the ChatGPT tab can follow the account Codex uses and the Grok tab the
+          account Grok Build uses: the sign-in in <code>~/.codex</code> or <code>~/.grok</code>.
+          First Chair's named logins show up next to their browser accounts, with how much of
+          each one's limit is used.
+        </p>
+        <div id="services"></div>
+      </section>
+
+      <section>
+        <h2>Claude cookies</h2>
         <label class="field">Cookie names to leave alone (one per line, <code>prefix*</code> allowed)
           <textarea id="s-exclude" rows="4" spellcheck="false"></textarea>
         </label>
