@@ -93,3 +93,37 @@ Public, all regions. Free.
 The store assigned `edkkekeommhnneecpbpmkbegggemifmb`. It is `STORE_ID` in
 `lib/ids.js`, `bridge/install.sh` and `bridge/install.ps1`, so the store copy and
 the GitHub copy can hand accounts to each other and the bridge answers both.
+
+## For 0.3.0 (submit after 0.2.0 is approved)
+
+**What changes on the listing**
+
+- Name: `Lockstep: account switcher for Claude, ChatGPT and Grok`
+- Summary: `Switch Claude, ChatGPT and Grok accounts in one click, and keep the browser on the account your CLI uses (cswap, First Chair).`
+- Description: add a paragraph after the first one:
+
+  > Also for ChatGPT and Grok. Each has its own tab and stays off until you turn
+  > it on, which asks Chrome for that site only. Following works the same way
+  > there: when Codex or Grok Build signs in to another account (by hand or
+  > with First Chair), the browser follows.
+
+- Screenshots: add `docs/assets/popup-chatgpt.png` (padded to 1280×800 with
+  `tools/store-images.py`).
+
+**New permission justifications.** These are optional host permissions. The
+manifest lists them under `optional_host_permissions`, so installing or
+updating asks for nothing new, and existing copies stay on.
+
+| Permission | Justification |
+| --- | --- |
+| Optional host permission `chatgpt.com` | Asked for only when the user turns on the ChatGPT tab. Saves and restores the chatgpt.com sign-in cookies of each account the user saves. Reads the signed-in account's name and email from chatgpt.com to label it. |
+| Optional host permission `openai.com` | Part of the ChatGPT sign-in (auth.openai.com) lives in openai.com cookies, so they are saved and restored with it. |
+| Optional host permission `grok.com` | Asked for only when the user turns on the Grok tab. Saves and restores the grok.com sign-in cookies (Grok and Grok Build on the web), and reads the signed-in account to label it. |
+| Optional host permission `x.ai` | The Grok sign-in is shared with accounts.x.ai, so those cookies are saved and restored with it. |
+
+**Data usage:** unchanged. Authentication information (session cookies) is
+still stored only on the device and never sent anywhere. The privacy policy
+(PRIVACY.md) already covers the new sites.
+
+**Release steps:** merge `multi-service` into `main`, tag `v0.3.0`, then run
+`tools/build.sh` and upload `dist/lockstep-0.3.0-store.zip`.

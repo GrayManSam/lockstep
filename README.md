@@ -15,6 +15,10 @@ Code between accounts, Lockstep follows it. When cswap switches, the browser
 switches to the same account and Claude in Chrome restarts on it, so Claude
 Code's browser tools keep working.
 
+It does the same for **ChatGPT** and **Grok**, each in its own tab. There,
+[First Chair](https://github.com/GrayManSam/firstchair) is the CLI side.
+When Codex or Grok Build moves to another account, the browser moves with it.
+
 Everything stays on your computer. There's no server, no sign-up and no
 remote code.
 
@@ -22,7 +26,7 @@ remote code.
   <img src="docs/assets/popup.png" alt="The Lockstep popup: Claude Code and the browser both on account 3, a list of saved accounts with their cswap numbers, one flagged as needing a new login, and a cswap account with no browser session yet" width="360">
 </p>
 
-> Early software (`0.1.0`). Tested on Brave for Linux with Claude in Chrome
+> Early software (`0.3.0`; ChatGPT and Grok are new in 0.3). Tested on Brave for Linux with Claude in Chrome
 > 1.0.110 and cswap 1.2.0. Chrome, Chromium and macOS should work the same
 > way but haven't been tested yet. The Windows installer is untested.
 
@@ -33,6 +37,7 @@ remote code.
 - [Add your accounts](#add-your-accounts)
 - [Switch accounts](#switch-accounts)
 - [Follow cswap](#follow-cswap)
+- [ChatGPT and Grok](#chatgpt-and-grok)
 - [Lock and backups](#lock-and-backups)
 - [Safety and privacy](#safety-and-privacy)
 - [Troubleshooting](#troubleshooting)
@@ -191,6 +196,55 @@ restarted, and Claude Code's browser tools reconnected by themselves. No
   can't wipe the login you're typing. Sync still works if you click it.
 - Switching in the browser doesn't move Claude Code unless you turn on the
   reverse setting above.
+
+## ChatGPT and Grok
+
+Click **ChatGPT** or **Grok** at the top of the popup, then **Turn on**.
+Chrome asks you to let Lockstep read that site's sign-ins:
+
+- ChatGPT: chatgpt.com and openai.com.
+- Grok: grok.com and x.ai. One Grok account covers Grok chat and Grok Build on
+  the web.
+
+Until you turn one on, Lockstep asks for nothing beyond Claude's sites.
+Turning it off in ⚙ hands the site access back and keeps the saved accounts.
+
+<p align="center">
+  <img src="docs/assets/popup-chatgpt.png" alt="The ChatGPT tab: Codex and the browser on the same account, saved accounts with their First Chair login and how much of its limit is used, and a First Chair login with no browser session yet" width="360">
+</p>
+
+Saving, switching, Add account, the lock and backups work the same as for
+Claude. Each service keeps its own list. The popup opens on the tab for the
+site you're looking at, and **Alt+Shift+C** cycles that site's accounts.
+
+**Following the CLI.** With the bridge installed (the same `bridge/install.sh`),
+Lockstep reads two things:
+
+- The default sign-in of Codex (`~/.codex`) and Grok Build (`~/.grok`). When a
+  terminal signs that CLI in to another account, the browser follows within a
+  few seconds. Following is on by default, as it is for Claude.
+- [First Chair](https://github.com/GrayManSam/firstchair)'s named logins
+  (`firstchair auth login codex work`). Each saved browser account shows its
+  First Chair login and how much of its limit is used. A First Chair login with
+  no browser session yet is listed with **click to add it**.
+
+**Switching the CLI.** `firstchair auth use codex work` makes the `work` login
+the default sign-in, the way `cswap switch` does for Claude Code. It first
+saves the login it replaces back to that login's own profile, because Codex
+renews its tokens as it runs. The browser follows. To go the other way, turn
+on **Also run `firstchair auth use`** for that service in ⚙. Then a click in
+the popup moves the CLI too.
+
+**Limits.**
+
+- A terminal that runs a First Chair login directly (`CODEX_HOME=<its folder>
+  codex`) doesn't change the default sign-in, so the browser can't see it.
+  This is the same as `cswap run N`. Use `firstchair auth use` instead.
+- A Codex or Grok session that is already running keeps the account it started
+  with until it is restarted.
+- Grok's site doesn't always say which email is signed in. If it doesn't, name
+  the account when you save it. Lockstep recognises it by its session after
+  that. Following needs the email, so set it in ⚙ → Accounts.
 
 ## Lock and backups
 
