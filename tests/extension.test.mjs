@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { makeChrome, message } from "./fake-chrome.mjs";
+import { external, makeChrome, message } from "./fake-chrome.mjs";
 import { deriveKeyBytes, encryptJson, importAesKey, randomBytes, toB64 } from "../lib/crypto.js";
 
 const chrome = makeChrome();
@@ -17,7 +17,10 @@ const PEOPLE = {
 const SECRETS = ["SECRET-A1", "SECRET-A2", "SECRET-A3", "SECRET-B1", "SECRET-B2", "SECRET-C1", "CF-SECRET"];
 
 // claude.ai identity endpoint, answered from whichever sessionKey is live.
-globalThis.fetch = async () => {
+globalThis.fetch = async (url) => {
+  if (String(url).startsWith("https://raw.githubusercontent.com/")) {
+    return { ok: true, json: async () => ({ version: globalThis.__latestOnGitHub || "0.2.0" }) };
+  }
   const live = [...chrome._jar.values()].find((c) => c.name === "sessionKey");
   const who = live && PEOPLE[live.value.match(/-([ABC])/)?.[1]];
   if (!who) return { ok: false, text: async () => "" };
@@ -454,6 +457,74 @@ test("logging out on claude.ai flags the saved sign-in at once; Lockstep's own s
   await message(chrome, "addCurrent", { label: "" });
   assert.equal(await flagged(), false);
   await message(chrome, "switchTo", { id: ids.B });
+});
+
+const GITHUB_ID = "gnchncfdfflcghlhhccjdlgjkmjfgcba";
+
+test("only another Lockstep copy may ask for the saved accounts", async () => {
+  assert.equal(await external(chrome, "abcdefghijklmnopabcdefghijklmnop", { type: "lockstep:handover" }), "refused");
+  const count = await external(chrome, GITHUB_ID, { type: "lockstep:count" });
+  assert.equal(count.ok, true);
+  assert.ok(count.count >= 2);
+});
+
+test("a new copy takes the other copy's accounts, lock included, and the old one stands down", async () => {
+  await message(chrome, "enableLock", { passphrase: "handover pass 1" });
+  // This copy plays the old one first: hand over, then get told it's done.
+  const { state: old } = await external(chrome, GITHUB_ID, { type: "lockstep:handover" });
+  assert.ok(old.lock && old.accounts.every((a) => a.enc && !a.cookies), "handed over still encrypted");
+  for (const s of SECRETS) assert.ok(!JSON.stringify(old).includes(s));
+  await external(chrome, GITHUB_ID, { type: "lockstep:handed-over" });
+  let v = await message(chrome, "getState");
+  assert.equal(v.handedOver.to, GITHUB_ID);
+  assert.equal(v.state.settings.bridgeEnabled, false, "stopped syncing");
+  assert.equal(chrome._badge, "OLD");
+  await message(chrome, "removeSelf");
+  assert.equal(chrome._calls.uninstallSelf, 1, "removal goes through Chrome's own confirm dialog");
+
+  // Now play the new copy: empty, with the old one installed next to it.
+  await chrome.storage.local.remove("cmc_state");
+  await message(chrome, "lockNow");
+  chrome._installed = { [GITHUB_ID]: { version: "0.1.0", installType: "development" } };
+  const told = [];
+  chrome._otherCopy = async (id, msg) => {
+    told.push(msg.type);
+    if (msg.type === "lockstep:count") return { ok: true, count: old.accounts.length };
+    if (msg.type === "lockstep:handover") return { ok: true, state: old };
+    return { ok: true };
+  };
+  const { copies } = await message(chrome, "otherCopies");
+  assert.deepEqual(copies.map((c) => [c.id, c.accounts]), [[GITHUB_ID, old.accounts.length]]);
+  v = await message(chrome, "takeOver");
+  assert.match(v.note, /Copied \d+ accounts.*same passphrase/);
+  assert.equal(v.handedOver, null);
+  assert.equal(v.state.settings.bridgeEnabled, true);
+  assert.deepEqual(told.slice(-2), ["lockstep:handover", "lockstep:handed-over"]);
+  await assert.rejects(message(chrome, "switchTo", { id: ids.A }), (e) => e.locked, "locked until the same passphrase");
+  await message(chrome, "unlock", { passphrase: "handover pass 1" });
+  await message(chrome, "switchTo", { id: ids.A });
+  assert.equal(live("sessionKey"), "SECRET-A3");
+  await assert.rejects(message(chrome, "takeOver"), /already has saved accounts/);
+
+  chrome._otherCopy = null;
+  chrome._installed = null;
+  await message(chrome, "disableLock", { passphrase: "handover pass 1" });
+  await message(chrome, "setSettings", { settings: { bridgeEnabled: false } });
+});
+
+test("a GitHub copy says when a newer version is out; a store copy never asks", async () => {
+  globalThis.__latestOnGitHub = "0.3.0";
+  let v = await message(chrome, "getState");
+  assert.equal(v.update, null, "store install: no check");
+  chrome._installType = "development";
+  await chrome.storage.local.remove("lockstep_update");
+  v = await message(chrome, "getState");
+  assert.deepEqual(v.update, { latest: "0.3.0", current: "0.2.0" });
+  globalThis.__latestOnGitHub = "0.2.0";
+  await chrome.storage.local.remove("lockstep_update");
+  v = await message(chrome, "getState");
+  assert.equal(v.update, null, "up to date");
+  chrome._installType = undefined;
 });
 
 test("messages from web pages are ignored", () => {

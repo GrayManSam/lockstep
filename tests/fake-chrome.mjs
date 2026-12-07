@@ -25,8 +25,8 @@ function area() {
 
 export function makeChrome() {
   const jar = new Map(); // domain|path|name -> cookie
-  const events = { onMessage: null, onUpdated: [], onCookie: [], onCommand: [] };
-  const calls = { reloads: 0, management: [], tabsUpdated: [], tabsCreated: [] };
+  const events = { onMessage: null, onExternal: null, onUpdated: [], onCookie: [], onCommand: [] };
+  const calls = { reloads: 0, management: [], tabsUpdated: [], tabsCreated: [], uninstallSelf: 0 };
   let port = null;
 
   const cookieKey = (c) => `${c.domain}|${c.path}|${c.name}`;
@@ -54,6 +54,13 @@ export function makeChrome() {
       lastError: undefined,
       getURL: (p) => `chrome-extension://testextensionid/${p}`,
       onMessage: { addListener: (fn) => (events.onMessage = fn) },
+      onMessageExternal: { addListener: (fn) => (events.onExternal = fn) },
+      getManifest: () => ({ version: "0.2.0" }),
+      /** Another extension: set chrome._otherCopy = (id, msg) => reply to stand one in. */
+      async sendMessage(id, msg) {
+        if (!chrome._otherCopy) throw new Error("Could not establish connection. Receiving end does not exist.");
+        return chrome._otherCopy(id, structuredClone(msg));
+      },
       connectNative() {
         if (!chrome._nativeAvailable) throw new Error("Specified native messaging host not found.");
         const msgL = [];
@@ -134,8 +141,15 @@ export function makeChrome() {
 
     management: {
       async get(id) {
+        if (chrome._installed?.[id]) return { id, enabled: true, ...chrome._installed[id] };
         if (id !== "fcoeoabgfenejglbffodgkkbkcdhcgfn") throw new Error("not installed");
         return { id, enabled: true };
+      },
+      async getSelf() {
+        return { id: chrome.runtime.id, installType: chrome._installType || "normal" };
+      },
+      async uninstallSelf() {
+        calls.uninstallSelf++;
       },
       async setEnabled(id, enabled) {
         calls.management.push([id, enabled]);
@@ -148,6 +162,14 @@ export function makeChrome() {
 }
 
 /** Sends a popup message to the service worker and waits for the reply. */
+/** A message from another extension; resolves with its reply, or "refused" if the handler declined. */
+export function external(chrome, senderId, msg) {
+  return new Promise((resolve) => {
+    const open = chrome._events.onExternal(msg, { id: senderId }, resolve);
+    if (open !== true) resolve("refused");
+  });
+}
+
 export function message(chrome, type, payload = {}) {
   return new Promise((resolve, reject) => {
     const keepOpen = chrome._events.onMessage(

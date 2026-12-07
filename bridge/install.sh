@@ -2,28 +2,36 @@
 # Installs the cswap bridge native messaging host for Chrome, Chromium and Brave
 # on Linux and macOS. Re-run after updating the extension. --uninstall removes it.
 #
-#   bridge/install.sh [--extension-id ID] [--uninstall]
+#   bridge/install.sh [--extension-id ID]... [--uninstall]
 set -euo pipefail
 
 HOST_NAME="io.github.graymansam.lockstep"
 OLD_HOST_NAME="com.claude_account_switcher.cswap_bridge" # before the Lockstep name
-# Fixed by the "key" in manifest.json, so it is the same in every browser.
-EXTENSION_ID="gnchncfdfflcghlhhccjdlgjkmjfgcba"
+# Every copy of Lockstep (lib/ids.js has the same list): the GitHub copy, fixed by
+# the "key" in manifest.json, and the Chrome Web Store copy, whose ID the store set.
+GITHUB_ID="gnchncfdfflcghlhhccjdlgjkmjfgcba"
+STORE_ID="" # set once the Chrome Web Store assigns it
+EXTENSION_IDS=("$GITHUB_ID")
+[ -n "$STORE_ID" ] && EXTENSION_IDS+=("$STORE_ID")
 UNINSTALL=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --extension-id) EXTENSION_ID="$2"; shift 2 ;;
+    --extension-id) EXTENSION_IDS+=("$2"); shift 2 ;; # another build, e.g. your own fork
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
-if ! [[ "$EXTENSION_ID" =~ ^[a-p]{32}$ ]]; then
-  echo "not an extension ID: $EXTENSION_ID" >&2
-  exit 2
-fi
+for id in "${EXTENSION_IDS[@]}"; do
+  if ! [[ "$id" =~ ^[a-p]{32}$ ]]; then
+    echo "not an extension ID: $id" >&2
+    exit 2
+  fi
+done
+ORIGINS="$(printf '"chrome-extension://%s/", ' "${EXTENSION_IDS[@]}")"
+ORIGINS="${ORIGINS%, }"
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -88,8 +96,8 @@ LAUNCHER="$SHARE/cswap-bridge"
 } > "$LAUNCHER"
 chmod 0755 "$LAUNCHER"
 
-MANIFEST="$(printf '{\n  "name": "%s",\n  "description": "cswap bridge for Lockstep",\n  "path": "%s",\n  "type": "stdio",\n  "allowed_origins": ["chrome-extension://%s/"]\n}\n' \
-  "$HOST_NAME" "$LAUNCHER" "$EXTENSION_ID")"
+MANIFEST="$(printf '{\n  "name": "%s",\n  "description": "cswap bridge for Lockstep",\n  "path": "%s",\n  "type": "stdio",\n  "allowed_origins": [%s]\n}\n' \
+  "$HOST_NAME" "$LAUNCHER" "$ORIGINS")"
 
 remove_old
 
@@ -108,5 +116,5 @@ if [ "$installed" = 0 ]; then
   echo "No Chrome, Chromium or Brave profile folder found." >&2
   exit 1
 fi
-echo "Installed the cswap bridge for extension $EXTENSION_ID (launcher: $LAUNCHER)."
+echo "Installed the cswap bridge for Lockstep ${EXTENSION_IDS[*]} (launcher: $LAUNCHER)."
 echo "Reload the extension (or restart the browser) to connect."

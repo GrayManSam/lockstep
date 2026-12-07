@@ -1,16 +1,22 @@
 # Installs the cswap bridge native messaging host for Chrome, Chromium and Brave
 # on Windows (per-user, no admin). -Uninstall removes it.
 #
-#   powershell -ExecutionPolicy Bypass -File bridge\install.ps1 [-ExtensionId ID] [-Uninstall]
+#   powershell -ExecutionPolicy Bypass -File bridge\install.ps1 [-ExtensionId ID,...] [-Uninstall]
 param(
-  [string]$ExtensionId = "gnchncfdfflcghlhhccjdlgjkmjfgcba",
+  [string[]]$ExtensionId = @(),
   [switch]$Uninstall
 )
+# Every copy of Lockstep (lib/ids.js has the same list): GitHub, then the Chrome Web Store.
+$GitHubId = "gnchncfdfflcghlhhccjdlgjkmjfgcba"
+$StoreId = "" # set once the Chrome Web Store assigns it
+$ExtensionIds = @($GitHubId) + @($StoreId | Where-Object { $_ }) + $ExtensionId
+foreach ($id in $ExtensionIds) {
+  if ($id -notmatch '^[a-p]{32}$') { throw "not an extension ID: $id" }
+}
 $ErrorActionPreference = "Stop"
 
 $HostName = "io.github.graymansam.lockstep"
 $OldHostName = "com.claude_account_switcher.cswap_bridge"
-if ($ExtensionId -notmatch '^[a-p]{32}$') { throw "Not an extension ID: $ExtensionId" }
 
 $Share = Join-Path $env:LOCALAPPDATA "lockstep"
 $RegRoots = @(
@@ -55,7 +61,7 @@ $ManifestPath = Join-Path $Share "$HostName.json"
   description = "cswap bridge for Lockstep"
   path = $Launcher
   type = "stdio"
-  allowed_origins = @("chrome-extension://$ExtensionId/")
+  allowed_origins = @($ExtensionIds | ForEach-Object { "chrome-extension://$_/" })
 } | ConvertTo-Json | Set-Content -Path $ManifestPath -Encoding UTF8
 
 foreach ($key in $RegRoots) {
@@ -63,5 +69,5 @@ foreach ($key in $RegRoots) {
   Set-ItemProperty -Path $key -Name "(default)" -Value $ManifestPath
   Write-Host "  $key"
 }
-Write-Host "Installed the cswap bridge for extension $ExtensionId."
+Write-Host "Installed the cswap bridge for Lockstep $($ExtensionIds -join ', ')."
 Write-Host "Reload the extension (or restart the browser) to connect."

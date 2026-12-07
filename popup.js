@@ -204,10 +204,42 @@ $("tip-logout-ok").addEventListener("click", () => {
     .catch(() => {});
 });
 
+/* The GitHub and store copies have different IDs: let a new, empty copy take the other's accounts. */
+function showOtherCopies(v) {
+  $("handed-over").hidden = !v.handedOver;
+  if (v.handedOver || v.state.accounts.length) return;
+  send("otherCopies")
+    .then(({ copies }) => {
+      const from = copies.find((c) => c.accounts > 0);
+      if (!from) return;
+      const where = from.installType === "development" ? "GitHub" : "Chrome Web Store";
+      $("take-over-text").textContent =
+        `Your ${where} copy of Lockstep has ${from.accounts} saved account${from.accounts === 1 ? "" : "s"}.`;
+      $("take-over").hidden = false;
+    })
+    .catch(() => {});
+}
+$("take-over-btn").addEventListener("click", () =>
+  run(async () => {
+    const next = await send("takeOver");
+    $("take-over").hidden = true;
+    return next;
+  })
+);
+$("remove-self").addEventListener("click", () => send("removeSelf").catch((err) => notify(err.message)));
+
+function showUpdate(v) {
+  if (!v.update) return;
+  $("update").textContent = `Lockstep ${v.update.latest} is out (you have ${v.update.current}): git pull, then reload it.`;
+  $("update").hidden = false;
+}
+
 send("getState")
   .then((v) => {
     render(v);
     showLogoutTip(v);
+    showOtherCopies(v);
+    showUpdate(v);
     const ended = v.state.accounts.find((a) => a.id === v.state.activeId && a.needsRelogin);
     if (ended && !v.loggedIn) {
       notify(

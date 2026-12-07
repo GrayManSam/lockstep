@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Lockstep: account switcher for Claude",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Switch claude.ai accounts in one click, and keep the browser on the account cswap gives Claude Code.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuaC3c/iQbvrUHAz3RmkuCaw+OMr6XEkD/NB9qWo+vheLzntZFRfC8riZzQnE7BfYBag04b2k4gRlZhcAeqPfmg61c7HjiSN+mScsaFKI7dvfQtd8oH9usuuVFERajUapBf3Wgw+Ng9CEvA9WtY/awjcafQVYE2dp882xihLIb7RhzmO9xYxYvIKg7OW5bOKU9CQQ1G3V3/U6d1Q3PiqLs28/4y9fZE86bpLWIeFD713mM2tbt0iTUW9XUcz5UP43zvSPeURsZ0xtc3RQxgZ2i+pe1slZAOePIwfZ/3tSi2ldvhvUX4dYyZLiMZ66QLcB4FoKoVmnXBQgru5r9cg76QIDAQAB",
   "minimum_chrome_version": "116",

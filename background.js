@@ -45,6 +45,7 @@ import {
   readProfileCookies,
   saveSessionKey,
   setState,
+  STORAGE_KEY,
   writeProfileCookies
 } from "./lib/storage.js";
 import {
@@ -58,11 +59,14 @@ import {
   setBridgeHandler,
   settleRequest
 } from "./lib/bridge.js";
+import { LOCKSTEP_IDS, UPDATE_MANIFEST_URL } from "./lib/ids.js";
 
 const CHECK_KEY = "cas_check"; // { id, until }: watch for a /login redirect after a switch
 const GUARD_KEY = "cas_guard"; // { email, until }: a cswap switch we asked for ourselves
 const ADDING_KEY = "cas_adding"; // { since } while the Add-account flow waits for a login
 const ADDING_PAUSE_MS = 15 * 60_000; // an abandoned add stops pausing the follow after this
+const HANDED_KEY = "lockstep_handed_over"; // { to, at }: accounts were moved to the other copy
+const UPDATE_KEY = "lockstep_update"; // { checkedAt, latest }: GitHub copies only
 // Both strings predate the Lockstep name; changing them would break existing locks and backups.
 const VERIFIER = "claude-account-switcher";
 const BACKUP_FORMAT = "claude-account-switcher-backup";
@@ -211,6 +215,13 @@ async function updateBadge(stateArg) {
 
   let text = active ? initials(active) : "";
   let color = active?.color || "#6b6966";
+  const handed = (await chrome.storage.local.get(HANDED_KEY))[HANDED_KEY];
+  if (handed) {
+    await chrome.action.setBadgeText({ text: "OLD" });
+    await chrome.action.setBadgeBackgroundColor({ color: "#6b6966" });
+    await chrome.action.setTitle({ title: "Lockstep moved to your other copy. Open this one to remove it." });
+    return;
+  }
   if (adding && loggedIn) {
     text = "NEW";
     color = "#5fa87c";
@@ -292,6 +303,8 @@ async function viewModel(extra = {}) {
     unlocked: await isUnlocked(state),
     bridge: { ...(await bridgeStatus()), connected: bridgeConnected() },
     adding: Boolean((await chrome.storage.session.get(ADDING_KEY))[ADDING_KEY]),
+    handedOver: (await chrome.storage.local.get(HANDED_KEY))[HANDED_KEY] || null,
+    update: await availableUpdate(),
     ...extra
   };
 }
@@ -792,6 +805,119 @@ async function refreshCswapAccounts() {
   return viewModel();
 }
 
+/* ----------------------------------------------------- other copies --- */
+
+// Lockstep can be installed from GitHub or the Chrome Web Store, and the two
+// have different IDs, so each keeps its own saved accounts. A new copy can take
+// them from the other one in a click. Only the IDs in lib/ids.js may ask: no
+// other extension can reach a saved sign-in.
+const otherCopies = () => LOCKSTEP_IDS.filter((id) => id !== chrome.runtime.id);
+
+/** The other Lockstep copies installed in this browser, with how many accounts each holds. */
+async function findOtherCopies() {
+  const found = [];
+  for (const id of otherCopies()) {
+    const info = await chrome.management.get(id).catch(() => null);
+    if (!info?.enabled) continue;
+    const res = await chrome.runtime.sendMessage(id, { type: "lockstep:count" }).catch(() => null);
+    if (res?.ok) found.push({ id, accounts: res.count, version: info.version, installType: info.installType });
+  }
+  return found;
+}
+
+/** Copies every saved account (and the lock, if any) from the other copy into this one. */
+async function takeOverFromOtherCopy() {
+  const mine = await getState();
+  if (mine.accounts.length) {
+    throw new Error("This copy already has saved accounts. Export a backup from the other copy and import it here instead.");
+  }
+  for (const id of otherCopies()) {
+    const res = await chrome.runtime.sendMessage(id, { type: "lockstep:handover" }).catch(() => null);
+    const incoming = res?.ok ? res.state : null;
+    if (!incoming || !Array.isArray(incoming.accounts) || !incoming.accounts.length) continue;
+    // The stored state as-is: encrypted profiles stay encrypted under the same passphrase.
+    await chrome.storage.local.set({
+      [STORAGE_KEY]: {
+        ...incoming,
+        settings: { ...mine.settings, ...(incoming.settings || {}), bridgeEnabled: true }
+      }
+    });
+    await chrome.storage.local.remove(HANDED_KEY);
+    await chrome.runtime.sendMessage(id, { type: "lockstep:handed-over" }).catch(() => null);
+    connectBridge();
+    const n = incoming.accounts.length;
+    const lockNote = incoming.lock ? " Unlock with the same passphrase as before." : "";
+    return viewModel({ note: `Copied ${n} account${n === 1 ? "" : "s"} from your other Lockstep copy.${lockNote}` });
+  }
+  throw new Error("No other Lockstep copy with saved accounts is installed in this browser.");
+}
+
+chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {
+  if (!otherCopies().includes(sender.id)) return false; // only Lockstep's own copies
+  const reply = (fn) => {
+    fn()
+      .then((data) => sendResponse({ ok: true, ...data }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  };
+  switch (msg?.type) {
+    case "lockstep:count":
+      return reply(async () => ({ count: (await getState()).accounts.length }));
+    case "lockstep:handover":
+      return reply(() =>
+        exclusive(async () => ({ state: (await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY] || null }))
+      );
+    case "lockstep:handed-over":
+      // The other copy runs things now. Stand down so the two don't fight over
+      // the cookies or both follow cswap; the popup offers to remove this copy.
+      return reply(() =>
+        exclusive(async () => {
+          const state = await getState();
+          state.settings.bridgeEnabled = false;
+          await setState(state);
+          disconnectBridge();
+          await chrome.storage.local.set({ [HANDED_KEY]: { to: sender.id, at: Date.now() } });
+          await updateBadge(state);
+          return {};
+        })
+      );
+    default:
+      return false;
+  }
+});
+
+/* ------------------------------------------------------------- updates --- */
+
+const newer = (a, b) => {
+  const pa = String(a).split(".").map(Number);
+  const pb = String(b).split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+};
+
+/**
+ * A copy loaded from a GitHub checkout never updates itself, so once a day it
+ * reads the version in the repository's manifest.json (no cookies, nothing
+ * sent). Store copies update through the store and never ask.
+ */
+async function availableUpdate() {
+  const self = await chrome.management.getSelf().catch(() => null);
+  if (self?.installType !== "development") return null;
+  const current = chrome.runtime.getManifest().version;
+  let cached = (await chrome.storage.local.get(UPDATE_KEY))[UPDATE_KEY];
+  if (!cached || Date.now() - cached.checkedAt > 86_400_000) {
+    cached = { checkedAt: Date.now(), latest: cached?.latest || null };
+    try {
+      const res = await fetch(UPDATE_MANIFEST_URL, { cache: "no-store", credentials: "omit" });
+      if (res.ok) cached.latest = String((await res.json()).version || "") || null;
+    } catch {
+      /* offline: try again tomorrow */
+    }
+    await chrome.storage.local.set({ [UPDATE_KEY]: cached });
+  }
+  return cached.latest && newer(cached.latest, current) ? { latest: cached.latest, current } : null;
+}
+
 /* ------------------------------------------------------- browser events --- */
 
 // A switch that lands on /login means that profile's session has expired.
@@ -880,6 +1006,9 @@ const HANDLERS = {
   exportBackup: ({ passphrase }) => exclusive(() => exportBackup(passphrase)),
   importBackup: ({ text, passphrase }) => exclusive(() => importBackup(text, passphrase)),
   refreshCswap: () => refreshCswapAccounts(),
+  otherCopies: () => findOtherCopies().then((copies) => ({ copies })),
+  takeOver: () => exclusive(() => takeOverFromOtherCopy()),
+  removeSelf: () => chrome.management.uninstallSelf({ showConfirmDialog: true }).then(() => null),
   followNow: () => exclusive(() => followCswap({ force: true })),
   restartCic: () => getState().then(restartClaudeInChrome).then((note) => viewModel({ note })),
   openClaude: () => focusOrOpen("https://claude.ai/new").then(() => null),

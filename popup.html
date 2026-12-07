@@ -17,6 +17,15 @@
     <div id="sync" class="sync" hidden></div>
     <button id="sync-now" class="primary sync-now" hidden>⇄ Sync browser to Claude Code</button>
     <div id="status" class="status" hidden role="status"></div>
+    <div id="handed-over" class="tip" hidden>
+      <b>Lockstep moved to your other copy.</b> Your accounts were copied there, and this copy
+      has stopped syncing.
+      <button id="remove-self" class="ghost small">Remove this copy</button>
+    </div>
+    <div id="take-over" class="tip ok" hidden>
+      <span id="take-over-text"></span>
+      <button id="take-over-btn" class="primary small">Copy them here</button>
+    </div>
     <div id="tip-logout" class="tip" hidden>
       <b>Switch here, don't log out.</b> Clicking <b>Log out</b> on claude.ai ends that
       account's saved sign-in for good, and you'd have to sign in to it again.
@@ -57,6 +66,8 @@
         <button id="add-account" class="ghost small" title="Keep this account, log in to another">⇥ Add account</button>
       </div>
     </footer>
+
+    <p id="update" class="update" hidden></p>
 
     <script type="module" src="popup.js"></script>
   </body>

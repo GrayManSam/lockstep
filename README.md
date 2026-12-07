@@ -57,16 +57,25 @@ and swaps the right one in when cswap switches.
 
 ## Install
 
-**1. The extension.** Download this repository (`git clone` or **Code → Download
-ZIP**), then:
+**1. The extension.** Either:
 
-1. Open `chrome://extensions` (or `brave://extensions`).
-2. Turn on **Developer mode** (top right).
-3. Click **Load unpacked** and pick the repository folder.
-4. Pin Lockstep from the puzzle-piece menu.
+- **Chrome Web Store** (Chrome and Brave): install Lockstep from its store page.
+  It updates itself.
+- **From GitHub**: download this repository (`git clone` or **Code → Download
+  ZIP**), open `chrome://extensions` (or `brave://extensions`), turn on
+  **Developer mode**, click **Load unpacked** and pick the repository folder.
+  This copy doesn't update itself: the popup says when a newer version is out,
+  and `git pull` then reload brings it up to date.
 
-The extension's ID is always `gnchncfdfflcghlhhccjdlgjkmjfgcba`: it is fixed
-by the key in `manifest.json`, so it's the same in every browser.
+Pin Lockstep from the puzzle-piece menu.
+
+The two copies have different IDs, so the browser treats them as separate
+extensions and each keeps its own saved accounts. To move from one to the
+other, install the new one next to the old: its popup offers **Copy them
+here**. That copies every saved account, and the lock if you have one (unlock
+with the same passphrase). The old copy then stops syncing and offers to
+remove itself. Don't remove the old copy first: removing an extension deletes
+its saved accounts.
 
 **2. The cswap bridge** (only if you use cswap). It's a small Python script,
 standard library only, that lets the extension read which account cswap has
@@ -83,7 +92,8 @@ powershell -ExecutionPolicy Bypass -File bridge\install.ps1   # Windows (unteste
 
 The installer copies the bridge into `~/.local/share/lockstep/`
 (`~/Library/Application Support/lockstep/` on macOS) and registers it for
-Lockstep's ID only, so no other extension can talk to it. Run it again after
+Lockstep's two IDs only (the store copy and the GitHub copy), so no other
+extension can talk to it. Run it again after
 you update Lockstep, then reload the extension.
 
 **3. Turn the lock on.** Open the popup, click ⚙, and set a passphrase. See

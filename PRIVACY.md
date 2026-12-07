@@ -21,5 +21,15 @@ account cswap has active and can run `cswap switch`. Only account numbers,
 emails, organization ids/names and switch results cross it; never a cookie or
 token.
 
+**Update check (GitHub copy only):** a copy loaded from a GitHub checkout reads
+`manifest.json` from github.com/GrayManSam/lockstep once a day to see whether a
+newer version is out. It sends no cookies and nothing about you. Copies from the
+Chrome Web Store never make this request; the store updates them.
+
+**Moving between copies:** the Chrome Web Store copy and the GitHub copy can
+hand saved accounts to each other, inside your browser, when you click **Copy
+them here**. Only those two extension IDs are answered; no other extension can
+ask for your saved sessions.
+
 **Backups** are files you export yourself and are always encrypted with a
 passphrase you choose.

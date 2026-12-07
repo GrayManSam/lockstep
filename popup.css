@@ -62,6 +62,19 @@ h1 {
   margin: 6px 0 0 auto;
 }
 
+.tip.ok {
+  background: #1f2f26;
+  border-color: #2f5140;
+  color: #b6e6cb;
+}
+
+.update {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
 .status.ok {
   background: #1f2f26;
   border-color: #2f5140;
