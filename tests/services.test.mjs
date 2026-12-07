@@ -575,6 +575,25 @@ test("one email in two ChatGPT workspaces is two accounts, sharing one login", a
   assert.equal(box().activeId, teamNow.id);
 });
 
+test("a personal ChatGPT workspace matches Codex's personal login", async () => {
+  const port = chrome._port();
+  await turnOn("chatgpt", { follow: true });
+  // D's personal workspace, as chatgpt.com marks it: _account=personal.
+  gptLogin("D", 9);
+  chrome._setLive("_account", "personal", "chatgpt.com", { httpOnly: false });
+  let v = await message(chrome, "addCurrent", { service: "chatgpt", label: "dev (own)" });
+  const own = v.state.services.chatgpt.accounts.find((a) => a.label === "dev (own)");
+  assert.equal(own.orgUuid, "personal");
+  const team = v.state.services.chatgpt.accounts.find((a) => a.email === PEOPLE.D.email && a.orgUuid === PEOPLE.D.ws);
+  await message(chrome, "switchTo", { service: "chatgpt", id: team.id });
+  // Codex moves to D's personal login: the browser follows to the personal account.
+  port._emit({ type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.D.email, workspace: "personal" }, profiles: [] });
+  await new Promise((r) => setTimeout(r, 80));
+  v = await message(chrome, "getState");
+  assert.equal(v.state.services.chatgpt.activeId, own.id, `follow note: ${v.bridge.followNotes?.chatgpt}; cli: ${JSON.stringify(v.bridge.cli?.chatgpt?.active)}`);
+  assert.equal(jarValue("_account", "chatgpt.com"), "personal");
+});
+
 test("no cookie value ever reached the console", () => {
   const all = logged.join("\n");
   for (const s of SECRETS) assert.ok(!all.includes(s), `${s} leaked to the console`);

@@ -144,7 +144,8 @@ async function probeChatgpt() {
       found.name = str(user.name);
       // The workspace this session is on (a team's, or the user's personal one):
       // the same id Codex keeps as tokens.account_id and the _account cookie holds.
-      const ws = body.account?.id;
+      // A personal account is "personal", as its _account cookie and Codex's bridge say.
+      const ws = body.account?.structure === "personal" ? "personal" : body.account?.id;
       found.workspace = typeof ws === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(ws) ? ws : null;
     }
   } catch {
@@ -1139,7 +1140,9 @@ async function storeCli(id, msg) {
     delete cliErrors[id];
     return { cli: { ...(status.cli || {}), [id]: picked }, cliErrors };
   });
-  return Boolean(picked.active?.email) && !sameLogin(before, picked.active);
+  // A move: another email, or a workspace that differs from the one reported before.
+  const now = picked.active;
+  return Boolean(now?.email) && (!sameEmail(before?.email, now.email) || Boolean(now.orgUuid && now.orgUuid !== before?.orgUuid));
 }
 
 async function onBridgeMessage(msg) {

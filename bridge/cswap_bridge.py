@@ -400,8 +400,32 @@ def home_workspace(provider: str, home: str) -> str | None:
         return None
     data = _read_json(os.path.join(home, "auth.json"))
     tokens = data.get("tokens") if isinstance(data, dict) else None
-    value = tokens.get("account_id") if isinstance(tokens, dict) else None
+    if not isinstance(tokens, dict):
+        return None
+    # chatgpt.com calls a user's own workspace "personal" (its _account cookie
+    # holds that word, not the id), so a personal plan reports the same word.
+    if jwt_plan(tokens.get("id_token")) in PERSONAL_PLANS:
+        return "personal"
+    value = tokens.get("account_id")
     return value if isinstance(value, str) and WORKSPACE_RE.fullmatch(value) else None
+
+
+# ChatGPT plans that are a person's own account rather than a shared workspace.
+PERSONAL_PLANS = {"free", "plus", "pro", "go", "prolite", "promax", "pro_lite", "pro_max"}
+
+
+def jwt_plan(token: Any) -> str | None:
+    """chatgpt_plan_type from a Codex id token. Only the payload is decoded."""
+    if not isinstance(token, str) or token.count(".") < 1:
+        return None
+    segment = token.split(".")[1]
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4)))
+    except (ValueError, RecursionError):
+        return None
+    auth = payload.get("https://api.openai.com/auth") if isinstance(payload, dict) else None
+    plan = auth.get("chatgpt_plan_type") if isinstance(auth, dict) else None
+    return plan.lower() if isinstance(plan, str) else None
 
 
 def same_login(email: str | None, workspace: str | None, other_email: Any, other_workspace: Any) -> bool:

@@ -781,6 +781,17 @@ class CliProcessTest(unittest.TestCase):
         self.assertIn("auth use codex ada-two", self.log.read_text().splitlines())
         self.assertNotIn("auth use codex ada-one", self.log.read_text().splitlines())
 
+    def test_a_personal_codex_login_reports_the_personal_workspace(self) -> None:
+        home = self.root / "personal-home"
+        write_codex(home, {"email": "hello@example.com",
+                           "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"}}, workspace="ws-own-id")
+        self.assertEqual(cswap_bridge.home_workspace("codex", str(home)), "personal")
+        write_codex(home, {"email": "hello@example.com",
+                           "https://api.openai.com/auth": {"chatgpt_plan_type": "team"}}, workspace="ws-team")
+        self.assertEqual(cswap_bridge.home_workspace("codex", str(home)), "ws-team")
+        write_codex(home, {"email": "hello@example.com"}, workspace="ws-no-plan")
+        self.assertEqual(cswap_bridge.home_workspace("codex", str(home)), "ws-no-plan")
+
     def test_revert_rules(self) -> None:
         record = {"at": 1000.0, "profile": "b", "email": "bo@example.org", "previousEmail": "ada@example.com"}
         recorded = {**record, "stale": 1}
