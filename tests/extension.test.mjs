@@ -236,7 +236,7 @@ test("cswap bridge: an account with no browser profile is not switched", async (
   port._emit({ type: "active", number: 7, email: "nobody@example.net" });
   await new Promise((r) => setTimeout(r, 50));
   const v = await message(chrome, "getState");
-  assert.match(v.bridge.follow, /No browser profile/);
+  assert.match(v.bridge.follow, /No browser session saved/);
   assert.equal(live("sessionKey"), "SECRET-A2");
 });
 
@@ -263,6 +263,47 @@ test("keyboard shortcut cycles accounts", async () => {
   await new Promise((r) => setTimeout(r, 50));
   const v = await message(chrome, "getState");
   assert.equal(v.state.activeId, ids.A);
+});
+
+const settle = () => new Promise((r) => setTimeout(r, 60));
+
+test("badge shows ≠ when the browser is behind cswap; Sync catches up", async () => {
+  await message(chrome, "setSettings", { settings: { followCswap: false } });
+  const port = chrome._port();
+  port._emit({ type: "active", number: 2, email: PEOPLE.B.email });
+  await settle();
+  await message(chrome, "setSettings", { settings: { followCswap: true } }); // shows the gap, no switch
+  await message(chrome, "getState");
+  assert.equal(live("sessionKey"), "SECRET-A2", "turning follow on alone doesn't switch");
+  assert.equal(chrome._badge, "≠");
+  const v = await message(chrome, "followNow");
+  assert.equal(live("sessionKey"), "SECRET-B2");
+  assert.match(v.note, /Switched to/);
+  assert.equal(chrome._badge, "BS", "back to the account's initials");
+});
+
+test("locked and behind shows a lock; unlocking follows by itself", async () => {
+  await message(chrome, "enableLock", { passphrase: "badge test pass" });
+  await message(chrome, "lockNow");
+  chrome._port()._emit({ type: "active", number: 1, email: PEOPLE.A.email, orgUuid: PEOPLE.A.org });
+  await settle();
+  await message(chrome, "getState");
+  assert.equal(live("sessionKey"), "SECRET-B2", "can't follow while locked");
+  assert.equal(chrome._badge, "🔒");
+  await assert.rejects(message(chrome, "followNow"), (e) => e.locked === true);
+
+  await message(chrome, "unlock", { passphrase: "badge test pass" });
+  await settle();
+  await message(chrome, "getState");
+  assert.equal(live("sessionKey"), "SECRET-A2", "caught up after unlock");
+  assert.equal(chrome._badge, "P2");
+});
+
+test("Sync explains an account with no saved session", async () => {
+  chrome._port()._emit({ type: "active", number: 9, email: "nobody@example.net" });
+  await settle();
+  await assert.rejects(message(chrome, "followNow"), /No browser session saved for nobody@example.net/);
+  await message(chrome, "disableLock", { passphrase: "badge test pass" });
 });
 
 test("messages from web pages are ignored", () => {

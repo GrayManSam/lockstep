@@ -123,7 +123,9 @@ export function makeChrome() {
     windows: { update: async () => {} },
 
     action: {
-      setBadgeText: async () => {},
+      setBadgeText: async ({ text }) => {
+        chrome._badge = text;
+      },
       setBadgeBackgroundColor: async () => {},
       setBadgeTextColor: async () => {},
       setTitle: async () => {}

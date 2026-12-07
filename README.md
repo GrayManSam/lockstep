@@ -112,9 +112,15 @@ color or drag it into a new order on the settings page.
   new account.
 - **Alt+Shift+C** moves to the next account in your order. Change the key at
   `chrome://extensions/shortcuts`.
-- **The badge** shows the active account's initials in its color. `!` means
-  that account's session has expired (log in again with Add account), and
-  `NEW` means a fresh login is waiting to be saved.
+- **The badge** shows the active account's initials in its color. Other
+  badges mean something needs you:
+
+  | Badge | Meaning |
+  | --- | --- |
+  | 🔒 | Claude Code moved to another account, but Lockstep is locked and can't follow. Unlock and it catches up by itself |
+  | ≠ | The browser and Claude Code are on different accounts. Open Lockstep and click **Sync browser to Claude Code** |
+  | `!` | This account's session has expired. Log in again with Add account |
+  | `NEW` | A fresh login is waiting to be saved |
 
 claude.ai renews its session cookie from time to time. Lockstep saves the
 account you're leaving just before every switch, so the copy it keeps is
@@ -165,7 +171,12 @@ restarted, and Claude Code's browser tools reconnected by themselves. No
 - Lockstep follows cswap's **default** account only. A terminal started with
   `cswap run N` uses its own account and isn't tracked.
 - While the lock is on and locked, Lockstep can't read the saved sessions, so
-  it can't follow. The popup says so, and it catches up as soon as you unlock.
+  it can't follow. The badge turns to 🔒, and Lockstep catches up as soon as
+  you unlock. The lock resets whenever the browser restarts or the extension
+  reloads.
+- Lockstep follows a *change*. If the browser drifts off Claude Code's account
+  (after Add account, or a switch by hand), the badge shows ≠ and the popup
+  offers **Sync browser to Claude Code**.
 - Switching in the browser doesn't move Claude Code unless you turn on the
   reverse setting above.
 
@@ -222,7 +233,7 @@ The full policy is in [PRIVACY.md](PRIVACY.md).
 | --- | --- |
 | "cswap bridge not connected" | Run `bridge/install.sh`, then reload the extension. If it still fails, the error after the colon says why (for example, the host isn't registered for this browser) |
 | "The bridge runs, but it cannot find cswap" | Install cswap, or run the installer again from a shell where `cswap` is on your PATH |
-| Claude Code's browser tools say "not connected" after a switch | Check the popup's sync line shows ✓. If it does, run `/chrome` in Claude Code and choose Reconnect |
+| Claude Code's browser tools say "not connected" | Look at the badge. 🔒: unlock Lockstep. ≠: click **Sync browser to Claude Code**. If the popup's sync line shows ✓ and it's still not connected, run `/chrome` in Claude Code and choose Reconnect |
 | An account shows **needs re-login** | Its session expired or was logged out. Click **Add account**, log in to it again, and it's saved over the old copy |
 | "No claude.ai session in this browser" | claude.ai is logged out in this browser. A tab can still *look* logged in until it reloads. Click an account to restore it |
 | "Locked" | Enter your passphrase. The key is forgotten when the browser closes or the extension reloads |

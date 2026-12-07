@@ -48,6 +48,13 @@ function render(v) {
   }
 
   $("unlock-form").hidden = !locked;
+
+  // Out of step with Claude Code and able to fix it: offer the one-click catch-up.
+  const cs = bridge?.connected ? bridge.cswap : null;
+  const activeAccount = state.accounts.find((a) => a.id === state.activeId);
+  const behind = Boolean(cs?.email) && !(v.loggedIn && sameEmail(activeAccount?.email, cs.email));
+  $("sync-now").hidden = locked || !behind;
+  if (behind && cs) $("sync-now").textContent = `⇄ Sync browser to Claude Code (acct ${cs.number ?? "?"})`;
   $("filter").hidden = state.accounts.length < 6;
 
   // A login that no profile matches: offer to save it (end of the Add-account flow).
@@ -175,6 +182,7 @@ $("save-form").addEventListener("submit", (e) => {
 });
 
 $("refresh").addEventListener("click", () => run(() => send("refreshActive")));
+$("sync-now").addEventListener("click", () => run(() => send("followNow"), { closeAfter: true }));
 $("add-account").addEventListener("click", () => run(() => send("addAccount")));
 $("manage").addEventListener("click", () => chrome.runtime.openOptionsPage());
 $("open-claude").addEventListener("click", () => send("openClaude").then(() => window.close()));

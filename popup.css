@@ -246,5 +246,7 @@ input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
 body.busy { cursor: progress; }
 body.busy .item, body.busy button { pointer-events: none; opacity: 0.7; }
 
+.sync-now { width: 100%; margin: 0 0 10px; }
+
 /* The hidden attribute must win over display: flex/grid set above. */
 [hidden] { display: none !important; }

@@ -188,11 +188,24 @@ async function updateBadge(stateArg) {
   const locked = !(await isUnlocked(state));
   const adding = (await chrome.storage.session.get(ADDING_KEY))[ADDING_KEY];
 
+  // Is the browser behind cswap? Only meaningful while following is on.
+  const { cswap } = bridgeConnected() ? await bridgeStatus() : {};
+  const behind =
+    state.settings.followCswap && cswap?.email && !sameEmail(active?.email, cswap.email)
+      ? cswap
+      : null;
+
   let text = active ? initials(active) : "";
   let color = active?.color || "#6b6966";
   if (adding && (await isLoggedIn())) {
     text = "NEW";
     color = "#5fa87c";
+  } else if (behind && locked) {
+    text = "🔒";
+    color = "#c9a227";
+  } else if (behind) {
+    text = "≠";
+    color = "#c9a227";
   } else if (active?.needsRelogin) {
     text = "!";
     color = "#c2687f";
@@ -201,7 +214,10 @@ async function updateBadge(stateArg) {
   const title = [
     "Lockstep",
     active ? `Browser: ${active.label}${active.email ? ` (${active.email})` : ""}` : "No saved account active",
-    locked ? "Locked" : null,
+    behind ? `Claude Code: acct ${behind.number ?? "?"} (${behind.email})` : null,
+    behind && locked ? "Locked: unlock to follow Claude Code" : null,
+    behind && !locked ? "Not in sync: open Lockstep to sync" : null,
+    !behind && locked ? "Locked" : null,
     active?.needsRelogin ? "Needs re-login" : null
   ]
     .filter(Boolean)
@@ -629,33 +645,48 @@ const pickAccount = (a) => ({
 });
 
 /** Brings the browser to cswap's active account, if the settings allow it. */
-async function followCswap() {
+async function followCswap({ force = false } = {}) {
+  try {
+    return await followCswapOnce(force);
+  } finally {
+    await updateBadge().catch(() => {});
+  }
+}
+
+async function followCswapOnce(force) {
   const state = await getState();
-  if (!state.settings.followCswap) return;
+  if (!force && !state.settings.followCswap) return null;
   const { cswap } = await bridgeStatus();
-  if (!cswap?.email) return;
+  if (!cswap?.email) {
+    if (force) throw new Error("cswap bridge is not connected, so Claude Code's account is unknown.");
+    return null;
+  }
 
   const guard = (await chrome.storage.session.get(GUARD_KEY))[GUARD_KEY];
-  if (guard && sameEmail(guard.email, cswap.email) && Date.now() < guard.until) {
+  if (!force && guard && sameEmail(guard.email, cswap.email) && Date.now() < guard.until) {
     await chrome.storage.session.remove(GUARD_KEY); // the switch we asked for: already here
     return;
   }
 
   const target = findByIdentity(state, cswap.email, cswap.orgUuid);
   if (!target) {
-    await patchBridgeStatus({ follow: `No browser profile for ${cswap.email}. Add it.` });
-    return;
+    const why = `No browser session saved for ${cswap.email}. Use Add account to log in to it.`;
+    await patchBridgeStatus({ follow: why });
+    if (force) throw new Error(why);
+    return null;
   }
   if (target.id === state.activeId && (await liveSessionBelongsTo(target))) {
     await patchBridgeStatus({ follow: null });
-    return;
+    return force ? viewModel({ note: `Already on ${target.label}.` }) : null;
   }
   if (!(await isUnlocked(state))) {
-    await patchBridgeStatus({ follow: `cswap moved to ${cswap.email}. Unlock to follow.` });
-    return;
+    await patchBridgeStatus({ follow: `Claude Code moved to ${cswap.email}. Unlock to follow.` });
+    if (force) throw new LockedError();
+    return null;
   }
   const result = await switchTo(target.id, "cswap");
   await patchBridgeStatus({ follow: null, lastFollow: { label: target.label, note: result.note } });
+  return viewModel({ note: result.note });
 }
 
 async function onBridgeMessage(msg) {
@@ -770,6 +801,7 @@ const HANDLERS = {
   exportBackup: ({ passphrase }) => exclusive(() => exportBackup(passphrase)),
   importBackup: ({ text, passphrase }) => exclusive(() => importBackup(text, passphrase)),
   refreshCswap: () => refreshCswapAccounts(),
+  followNow: () => exclusive(() => followCswap({ force: true })),
   restartCic: () => getState().then(restartClaudeInChrome).then((note) => viewModel({ note })),
   openClaude: () => focusOrOpen("https://claude.ai/new").then(() => null),
   defaults: () => Promise.resolve({ settings: DEFAULT_SETTINGS })
