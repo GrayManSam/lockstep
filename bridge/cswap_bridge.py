@@ -30,7 +30,9 @@ Host -> extension
       "reverted" is {"email", "target", "profile"} when that sign-in has gone
       back to the one `firstchair auth use` replaced (a session that was still
       running wrote its old login back), else null.
-      firstchair runs at most once a minute, never with --refresh.
+      firstchair list and usage run at most once a minute, never with --refresh;
+      auth sync only when a default sign-in changes, auth current only while one
+      looks reverted (and then once a minute).
   {"type": "result", "reqId": 1, "ok": true, ...}
 
 Extension -> host
@@ -267,6 +269,10 @@ def last_use(provider: str) -> dict[str, Any] | None:
     }
 
 
+# `firstchair auth current` is asked at most this often per provider, since
+# the poll runs every few seconds.
+STALE_CHECK_SECONDS = 60
+
 # When First Chair couldn't list the sessions a switch left behind, a return to
 # the old account within this long is taken for one of them writing it back.
 # After it, it's the user's own login.
@@ -298,6 +304,8 @@ def reverted(
         return None
     assert record is not None and active_email is not None
     found = {"email": active_email, "target": record["email"], "profile": record["profile"]}
+    if record.get("stale") == 0:
+        return None  # No session was left on the old account: going back was the user's doing.
     if record.get("stale") is not None and stale_running is not None:
         if record["stale"] == 0 or stale_running == 0:
             return None
@@ -365,8 +373,42 @@ def grok_email(home: str) -> str | None:
     return best[1] if best else None
 
 
+def provider_service(provider: str) -> str | None:
+    return next((service for service, value in SERVICES.items() if value == provider), None)
+
+
 def home_email(provider: str, home: str) -> str | None:
     return codex_email(home) if provider == "codex" else grok_email(home)
+
+
+WORKSPACE_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")
+
+
+def home_workspace(provider: str, home: str) -> str | None:
+    """The ChatGPT workspace a Codex sign-in is for (tokens.account_id), the id
+    chatgpt.com keeps in its _account cookie. One email can be in several."""
+    if provider != "codex":
+        return None
+    data = _read_json(os.path.join(home, "auth.json"))
+    tokens = data.get("tokens") if isinstance(data, dict) else None
+    value = tokens.get("account_id") if isinstance(tokens, dict) else None
+    return value if isinstance(value, str) and WORKSPACE_RE.fullmatch(value) else None
+
+
+def same_login(email: str | None, workspace: str | None, other_email: Any, other_workspace: Any) -> bool:
+    """Same email, and the same workspace when both name one."""
+    if not email or not isinstance(other_email, str) or email.lower() != other_email.lower():
+        return False
+    return not (workspace and other_workspace) or workspace == other_workspace
+
+
+# Long runs of token-like characters, scrubbed from First Chair's error output.
+SECRETISH = re.compile(r"[A-Za-z0-9_\-.+/=]{32,}")
+
+
+def scrub(text: str, limit: int = 300) -> str:
+    """Error text safe to hand the browser: no token-like runs, bounded length."""
+    return SECRETISH.sub("[…]", text)[-limit:]
 
 
 def profiles_from_list(data: Any) -> dict[str, list[str]]:
@@ -431,10 +473,16 @@ class Bridge:
         self._fc_usage: dict[str, dict[str, Any]] = {}
         self._fc_error: str | None = None
         self._cli_sent: dict[str, str] = {}
-        self._synced: dict[str, float | None] = {}
+        # One at a time: the poll thread and command threads all read and switch the CLI.
+        self._cli_lock = threading.RLock()
+        self._synced: dict[str, tuple[int, int, int]] = {}
+        self._sync_failed: dict[str, tuple[tuple[int, int, int], float]] = {}
         self._repaired: dict[str, dict[str, Any]] = {}
         self._repair_tried: dict[str, float] = {}
-        self._reported: str | None = None
+        # A write-back came again right after a repair: wait for the user.
+        self._held: dict[str, bool] = {}
+        self._stale_cache: dict[str, tuple[Any, float, int | None]] = {}
+        self._reported: dict[str, str] = {}
 
     # ---- First Chair and the default CLI sign-ins
 
@@ -453,7 +501,7 @@ class Bridge:
             except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
                 self._fc_profiles = {p: [] for p in HOME_VARIABLE}
                 self._fc_usage = {}
-                message = f"firstchair failed: {exc}"
+                message = f"firstchair failed: {scrub(str(exc))}"
                 if message != self._fc_error:  # once per distinct failure
                     self._fc_error = message
                     send({"type": "error", "message": message})
@@ -461,45 +509,74 @@ class Bridge:
             self._fc_error = None
             self._fc_profiles, self._fc_usage = profiles, usage
 
-    def report(self, message: str) -> None:
-        """Sends a First Chair error once, not on every poll it keeps failing."""
-        if message != self._reported:
-            self._reported = message
-            send({"type": "error", "message": message})
+    def report(self, key: str, message: str | None, service: str | None = None) -> None:
+        """Sends a First Chair error once per kind until it clears, not on every poll."""
+        if message is None:
+            self._reported.pop(key, None)
+            return
+        if self._reported.get(key) != message:
+            self._reported[key] = message
+            send({"type": "error", "message": message, **({"service": service} if service else {})})
 
-    def sync_default(self, provider: str) -> None:
+    def sync_default(self, provider: str) -> bool:
         """Saves the default sign-in's tokens into its First Chair profile when the file changed.
 
         Providers rotate refresh tokens, so until then the default copy is the
         only live one: a session writing an old account back would lose it.
+        Returns False when it tried and failed.
         """
         if not self.firstchair or self._fc_error:
-            return  # Already failing: one error is enough.
+            return True  # Already failing: one error is enough.
         try:
-            stamp: float | None = os.stat(os.path.join(default_home(provider), "auth.json")).st_mtime
+            info = os.stat(os.path.join(default_home(provider), "auth.json"))
         except OSError:
-            stamp = None
-        if stamp is None or self._synced.get(provider) == stamp:
-            return
-        run_firstchair(self.firstchair, "auth", "sync", provider)
+            return True
+        # Size and inode too: atomic replacements change the inode even within one mtime tick.
+        stamp = (info.st_mtime_ns, info.st_size, info.st_ino)
+        if self._synced.get(provider) == stamp:
+            return True
+        failed = self._sync_failed.get(provider)
+        if failed and failed[0] == stamp and time.monotonic() - failed[1] < FIRSTCHAIR_INTERVAL:
+            return False  # Same file failed a moment ago: retry once a minute, not every poll.
+        try:
+            run_firstchair(self.firstchair, "auth", "sync", provider)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            self._sync_failed[provider] = (stamp, time.monotonic())
+            self.report(f"sync:{provider}", f"firstchair failed: auth sync {provider}: {scrub(str(exc), 200)}",
+                        provider_service(provider))
+            return False
+        self._sync_failed.pop(provider, None)
         self._synced[provider] = stamp
+        self.report(f"sync:{provider}", None)
+        return True
 
     def stale_running(self, provider: str, email: str | None, record: dict[str, Any] | None) -> int | None:
-        """How many sessions the last switch left on the old account still run, or None."""
+        """How many sessions the last switch left on the old account still run, or None.
+
+        Asked only when the default looks reverted, and at most once a minute
+        for the same record and login.
+        """
         if not self.firstchair or not record or not record.get("stale") or not went_back(email, record):
-            return None  # Only asked when it could be a revert.
+            return None
+        key = (record.get("at"), (email or "").lower())
+        cached = self._stale_cache.get(provider)
+        if cached and cached[0] == key and time.monotonic() - cached[1] < STALE_CHECK_SECONDS:
+            return cached[2]
         try:
             current = run_firstchair(self.firstchair, "auth", "current", provider)
         except (RuntimeError, OSError, subprocess.TimeoutExpired):
-            return None
+            current = None
         value = current.get("staleRunning") if isinstance(current, dict) else None
-        return value if isinstance(value, int) and not isinstance(value, bool) else None
+        count = value if isinstance(value, int) and not isinstance(value, bool) else None
+        self._stale_cache[provider] = (key, time.monotonic(), count)
+        return count
 
     def cli_snapshot(self, service: str) -> dict[str, Any]:
         """What the browser may know about one service's CLI sign-ins."""
         provider = SERVICES[service]
         home = default_home(provider)
         email = home_email(provider, home)
+        workspace = home_workspace(provider, home) if email else None
         record = last_use(provider)
         with self._fc_lock:
             names = list(self._fc_profiles.get(provider, []))
@@ -511,49 +588,62 @@ class Bridge:
             profiles.append({
                 "profile": name,
                 "email": home_email(provider, path) if path else None,
+                "workspace": home_workspace(provider, path) if path else None,
                 "usedPercent": standing.get("usedPercent"),
                 "status": standing.get("status"),
             })
         return {
             "service": service,
             "found": bool(self.firstchair) or os.path.isdir(home),
-            "active": {"email": email} if email else None,
+            "active": ({"email": email, "workspace": workspace} if workspace else {"email": email}) if email else None,
             "profiles": profiles,
             "reverted": reverted(email, record, stale_running=self.stale_running(provider, email, record)),
             "repaired": self._repaired.get(provider),
         }
 
     def repair(self, service: str, snapshot: dict[str, Any]) -> dict[str, Any]:
-        """Puts back a First Chair switch that a session it left on the old account undid."""
-        found = snapshot.get("reverted")
+        """Puts back a First Chair switch that a session it left on the old account undid.
+
+        Once per write-back. If it's written back again within
+        REPAIR_INTERVAL_SECONDS of a repair, that terminal keeps doing it: hold
+        and wait for the user (Switch back, a pick in the popup, or auth use).
+        """
         provider = SERVICES[service]
-        if not found or not found.get("repairable") or not found.get("profile") or not self.firstchair or self._fc_error:
+        found = snapshot.get("reverted")
+        if not found:
+            self._held.pop(provider, None)
+            return snapshot
+        if not found.get("repairable") or not found.get("profile") or not self.firstchair or self._fc_error:
+            return snapshot
+        if self._held.get(provider):
             return snapshot
         if time.time() - self._repair_tried.get(provider, 0) < REPAIR_INTERVAL_SECONDS:
-            return snapshot  # Written back again this soon, or it failed: leave it to the user.
+            self._held[provider] = True
+            return snapshot
         self._repair_tried[provider] = time.time()
-        run_firstchair(self.firstchair, "auth", "use", provider, found["profile"], timeout=30)
+        try:
+            run_firstchair(self.firstchair, "auth", "use", provider, found["profile"], timeout=30)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            self._held[provider] = True
+            self.report(f"repair:{provider}", f"firstchair failed: auth use {provider}: {scrub(str(exc), 200)}", service)
+            return snapshot
+        self.report(f"repair:{provider}", None)
         self._repaired[provider] = {"email": found["email"], "target": found["target"], "at": time.time()}
-        self._synced.pop(provider, None)
         return self.cli_snapshot(service)
 
     def publish_cli(self, force: bool = False) -> None:
         self.refresh_firstchair()
-        for service in SERVICES:
-            provider = SERVICES[service]
-            try:
-                self.sync_default(provider)
-            except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
-                self.report(f"firstchair failed: auth sync {provider}: {str(exc)[-200:]}")
-            snapshot = self.cli_snapshot(service)
-            try:
-                snapshot = self.repair(service, snapshot)
-            except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
-                self.report(f"firstchair failed: auth use {provider}: {str(exc)[-200:]}")
-            key = json.dumps(snapshot, sort_keys=True)
-            if force or key != self._cli_sent.get(service):
-                self._cli_sent[service] = key
-                send({"type": "cli", **snapshot})
+        with self._cli_lock:
+            for service in SERVICES:
+                provider = SERVICES[service]
+                synced = self.sync_default(provider)
+                snapshot = self.cli_snapshot(service)
+                if synced:  # Never overwrite a login whose newest tokens aren't saved yet.
+                    snapshot = self.repair(service, snapshot)
+                key = json.dumps(snapshot, sort_keys=True)
+                if force or key != self._cli_sent.get(service):
+                    self._cli_sent[service] = key
+                    send({"type": "cli", **snapshot})
 
     def cli_loop(self) -> None:
         first = True
@@ -568,9 +658,17 @@ class Bridge:
             first = False
 
     def use(self, msg: dict[str, Any], reply: dict[str, Any]) -> None:
-        """Switches the CLI's default sign-in to the First Chair profile with this email."""
+        """Switches the CLI's default sign-in to the First Chair profile with this email.
+
+        `workspace` picks between profiles of one email in several ChatGPT
+        workspaces; `profile` names one outright (Switch back sends it).
+        """
         service = msg.get("service")
         email = clean_email(msg.get("email"))
+        workspace = msg.get("workspace") if isinstance(msg.get("workspace"), str) else None
+        if workspace and not WORKSPACE_RE.fullmatch(workspace):
+            workspace = None
+        wanted = msg.get("profile") if isinstance(msg.get("profile"), str) else None
         if not isinstance(service, str) or service not in SERVICES:
             send({**reply, "ok": False, "error": "Unknown service."})
             return
@@ -580,32 +678,49 @@ class Bridge:
         if not self.firstchair:
             send({**reply, "ok": False, "error": "firstchair not found on this computer."})
             return
+        provider = SERVICES[service]
         try:
             self.refresh_firstchair(force=True)
             if self._fc_error:  # say what failed, not "no login for that email"
                 send({**reply, "ok": False, "error": self._fc_error})
                 return
-            snapshot = self.cli_snapshot(service)
-            if snapshot["active"] and snapshot["active"]["email"].lower() == email.lower():
-                send({**reply, "ok": True, "profile": None, "already": True})
-                return
-            names = [p["profile"] for p in snapshot["profiles"]
-                     if p["email"] and p["email"].lower() == email.lower()]
-            if not names:
-                send({**reply, "ok": False, "error": f"No First Chair login for {email}."})
-                return
-            result = run_firstchair(self.firstchair, "auth", "use", SERVICES[service], names[0], timeout=30)
-            # Sessions on the old sign-in keep it until restarted; say how many.
-            left = set()
-            if isinstance(result, dict):
-                for key in ("runningPids", "callerPids"):
-                    if isinstance(result.get(key), list):
-                        left.update(p for p in result[key] if isinstance(p, int))
-            send({**reply, "ok": True, "profile": names[0], "already": False, "stale": len(left)})
+            with self._cli_lock:
+                # The user chose: drop any hold, repair note or cached revert check.
+                self._held.pop(provider, None)
+                self._repaired.pop(provider, None)
+                self._stale_cache.pop(provider, None)
+                snapshot = self.cli_snapshot(service)
+                matches = [p for p in snapshot["profiles"]
+                           if same_login(email, workspace, p["email"], p.get("workspace"))]
+                if wanted:
+                    matches = [p for p in matches if p["profile"] == wanted]
+                exact = [p for p in matches if workspace and p.get("workspace") == workspace]
+                chosen = exact or matches
+                names = [p["profile"] for p in chosen]
+                # Judge "already there" by the chosen profile's workspace when it names one.
+                target_workspace = (chosen[0].get("workspace") if chosen else None) or workspace
+                active = snapshot["active"] or {}
+                here = same_login(email, target_workspace, active.get("email"), active.get("workspace"))
+                # Already there, unless it's a login a stale session wrote back: then the
+                # record must name it, or the bridge would "repair" the user's own choice.
+                if here and not went_back(active.get("email"), last_use(provider)):
+                    send({**reply, "ok": True, "profile": None, "already": True})
+                    return
+                if not names:
+                    where = f" in workspace {workspace}" if workspace else ""
+                    send({**reply, "ok": False, "error": f"No First Chair login for {email}{where}."})
+                    return
+                result = run_firstchair(self.firstchair, "auth", "use", provider, names[0], timeout=30)
+                # Sessions on the old sign-in keep it until restarted; say how many.
+                left = set()
+                if isinstance(result, dict):
+                    for key in ("runningPids", "callerPids"):
+                        if isinstance(result.get(key), list):
+                            left.update(p for p in result[key] if isinstance(p, int))
+                send({**reply, "ok": True, "profile": names[0], "already": here, "stale": len(left)})
+                self.publish_cli()
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
-            send({**reply, "ok": False, "error": str(exc)[-300:]})
-            return
-        self.publish_cli()
+            send({**reply, "ok": False, "error": scrub(str(exc))})
 
     def status(self) -> dict[str, Any] | None:
         if not self.cswap:

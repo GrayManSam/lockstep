@@ -248,11 +248,16 @@ the popup moves the CLI too.
   with until you restart it. Switching still works while it's open: First Chair
   switches, names the terminals left on the old login, and records them. If one
   of them later writes its old login back when it renews it, Lockstep switches
-  back on its own and says so in the popup. Do that twice within five minutes
-  and it stops and asks you to restart that terminal. The bridge also has First
+  back on its own and says so in the popup. If it writes it back again within
+  five minutes, Lockstep stops and asks you to restart that terminal; it waits
+  until you pick an account or press **Switch back**. The bridge also has First
   Chair save each new login into its profile as soon as it changes, so a
   write-back never costs the other account its newest token. Signing back in
   yourself after those terminals have closed is left alone.
+- One email can be in several ChatGPT workspaces, and Codex signs in to one of
+  them. Lockstep matches First Chair profiles by email and workspace, so give
+  each workspace its own profile (`firstchair auth login codex hello-county`,
+  `hello-personal`).
 - Grok's site doesn't always say which email is signed in. If it doesn't, name
   the account when you save it. Lockstep recognises it by its session after
   that. Following needs the email, so set it in ⚙ → Accounts.

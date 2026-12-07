@@ -251,7 +251,7 @@ test("the bridge's First Chair report: follow Codex's sign-in only when asked, k
   let v = await message(chrome, "getState");
   assert.equal(v.state.services.chatgpt.activeId, ids.D, "follow turned off: the browser stays put");
   assert.deepEqual(v.bridge.cli.chatgpt.profiles, [
-    { profile: "personal", email: PEOPLE.C.email, usedPercent: 38, status: "ready" }
+    { profile: "personal", email: PEOPLE.C.email, orgUuid: null, usedPercent: 38, status: "ready" }
   ]);
   assert.ok(!JSON.stringify(await chrome.storage.session.get(null)).includes("ACCESS-TOKEN"));
 
@@ -290,7 +290,11 @@ test("reverse sync: a ChatGPT click asks First Chair to switch Codex, and the ec
   })();
   const v = await message(chrome, "switchTo", { service: "chatgpt", id: ids.D });
   const req = await answered;
-  assert.deepEqual({ service: req.service, email: req.email }, { service: "chatgpt", email: PEOPLE.D.email });
+  assert.deepEqual(
+    { service: req.service, email: req.email, workspace: req.workspace },
+    { service: "chatgpt", email: PEOPLE.D.email, workspace: PEOPLE.D.ws },
+    "the workspace goes along, so First Chair picks the right one of an email's profiles"
+  );
   assert.match(v.note, /Codex switched to dev.tester@example.org \(First Chair home\)/);
   assert.match(v.note, /2 open Codex terminals keep the old login until you restart it/);
 
@@ -371,6 +375,42 @@ test("the bridge switching back after an old terminal wrote its login back shows
   assert.match(cliLine(held, "chatgpt", SERVICES.chatgpt).text, /still on cleo.sample@example.com keeps writing it back/);
   port._emit({ type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.D.email }, profiles: [] });
   await new Promise((r) => setTimeout(r, 40));
+});
+
+test("Codex in another workspace of the same email isn't shown as in sync", async () => {
+  const port = chrome._port();
+  await turnOn("chatgpt", { follow: false });
+  await message(chrome, "switchTo", { service: "chatgpt", id: ids.D });
+  const report = (workspace) =>
+    port._emit({ type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.D.email, workspace }, profiles: [] });
+  report(PEOPLE.D.ws);
+  await new Promise((r) => setTimeout(r, 30));
+  let v = await message(chrome, "getState");
+  assert.deepEqual(v.bridge.cli.chatgpt.active, { email: PEOPLE.D.email, orgUuid: PEOPLE.D.ws });
+  await turnOn("chatgpt", { follow: true });
+  v = await message(chrome, "getState");
+  assert.equal(cliLine(v, "chatgpt", SERVICES.chatgpt).level, "ok");
+  report("ws-elsewhere");
+  await new Promise((r) => setTimeout(r, 30));
+  v = await message(chrome, "getState");
+  assert.equal(cliLine(v, "chatgpt", SERVICES.chatgpt).level, "warn");
+  report("../not a workspace");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal((await message(chrome, "getState")).bridge.cli.chatgpt.active.orgUuid, null);
+});
+
+test("a First Chair error about one service shows on that tab only", async () => {
+  const port = chrome._port();
+  port._emit({ type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE.D.email }, profiles: [] });
+  port._emit({ type: "cli", service: "grok", found: true, active: { email: PEOPLE.G.email }, profiles: [] });
+  await new Promise((r) => setTimeout(r, 30));
+  port._emit({ type: "error", service: "grok", message: "firstchair failed: auth sync grok: exit 3" });
+  await new Promise((r) => setTimeout(r, 30));
+  const v = await message(chrome, "getState");
+  assert.equal(v.bridge.cliErrors.grok, "firstchair failed: auth sync grok: exit 3");
+  assert.equal(v.bridge.cliErrors.chatgpt, undefined);
+  port._emit({ type: "cli", service: "grok", found: true, active: { email: PEOPLE.G.email }, profiles: [] });
+  await new Promise((r) => setTimeout(r, 30));
 });
 
 test("ChatGPT's and Grok's CLI reports arriving together both stick", async () => {

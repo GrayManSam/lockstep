@@ -136,9 +136,11 @@ day. So the design is to switch anyway and make the write-back harmless:
    to the old account after they've closed is the user's own sign-in.
 4. **Repair (bridge):** on such a revert the bridge runs `auth use` back to
    the chosen profile by itself, at most once per five minutes per provider,
-   and reports `repaired`. A second write-back inside that window is held and
-   shown with the terminal's account named, and **Switch back** stays
-   available. When First Chair couldn't list sessions (`stale` null), a return
+   and reports `repaired`. A second write-back inside that window is held,
+   and stays held until the user picks an account or presses **Switch back**,
+   with the terminal's account named. `auth current` is asked at most once a
+   minute, a failed `auth sync` is retried once a minute, and no repair runs
+   while the written-back login's tokens aren't saved. When First Chair couldn't list sessions (`stale` null), a return
    within 12 hours is held for the user, never repaired automatically.
 5. **Hold still (Lockstep):** the extension never follows a reported revert.
    After a switch from the popup it says how many terminals keep the old login.

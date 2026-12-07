@@ -247,13 +247,13 @@ def fake_jwt(payload: dict) -> str:
     return f"{seg({'alg': 'RS256'})}.{seg(payload)}.{SECRET}-SIGNATURE"
 
 
-def write_codex(home: Path, payload: dict) -> None:
+def write_codex(home: Path, payload: dict, workspace: str | None = None) -> None:
+    """A Codex auth.json; workspace is tokens.account_id, left out unless given."""
     home.mkdir(parents=True, exist_ok=True)
-    (home / "auth.json").write_text(json.dumps({
-        "OPENAI_API_KEY": SECRET,
-        "tokens": {"id_token": fake_jwt(payload), "access_token": SECRET,
-                   "refresh_token": SECRET, "account_id": "acct-1"},
-    }))
+    tokens = {"id_token": fake_jwt(payload), "access_token": SECRET, "refresh_token": SECRET}
+    if workspace:
+        tokens["account_id"] = workspace
+    (home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": SECRET, "tokens": tokens}))
 
 
 def write_grok(home: Path, entries: dict) -> None:
@@ -281,13 +281,18 @@ FAKE_FIRSTCHAIR = textwrap.dedent(
     if os.environ.get("FAKE_FC_MODE") == "garbage":
         print("Traceback: not json")
         sys.exit(0)
+    if os.environ.get("FAKE_FC_MODE") == "sync-fails" and args[:2] == ["auth", "sync"]:
+        print("sync broke near eyJhbGciOiJub25lIn0.eyJlbWFpbCI6ImFAYi5jIn0.c2lnbmF0dXJl", file=sys.stderr)
+        sys.exit(3)
     if args == ["auth", "list"]:
-        print(json.dumps({"profiles": [
-            {"provider": "claude", "profile": "cswap-1"},
-            {"provider": "codex", "profile": "personal"},
-            {"provider": "codex", "profile": "work"},
-            {"provider": "grok", "profile": "side"},
-        ]}))
+        # As First Chair does: every profile folder, plus cswap's Claude slots.
+        root = os.path.join(os.environ["XDG_STATE_HOME"], "firstchair/accounts")
+        found = [{"provider": "claude", "profile": "cswap-1"}]
+        for provider in ("codex", "grok"):
+            folder = os.path.join(root, provider)
+            names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+            found += [{"provider": provider, "profile": n} for n in names if not n.startswith(".")]
+        print(json.dumps({"profiles": found}))
     elif args == ["auth", "usage"]:
         print(json.dumps({"window_seconds": 18000, "accounts": [
             {"account": "codex", "status": "ready", "used_percent": 12, "tokens": 5},
@@ -300,8 +305,28 @@ FAKE_FIRSTCHAIR = textwrap.dedent(
         # As First Chair does: the profile's login becomes the default sign-in.
         src = os.path.join(os.environ["XDG_STATE_HOME"], "firstchair/accounts/codex", args[3], "auth.json")
         dst = os.path.join(os.environ["CODEX_HOME"], "auth.json")
+        try:
+            with open(dst) as old:
+                before = old.read()
+        except OSError:
+            before = ""
         with open(src) as f, open(dst, "w") as g:
-            g.write(f.read())
+            data = f.read()
+            g.write(data)
+        # As First Chair does: record the switch, with no session left behind.
+        import base64
+        def email_of(text):
+            try:
+                part = json.loads(text)["tokens"]["id_token"].split(".")[1]
+                claims = json.loads(base64.urlsafe_b64decode(part + "=="))
+                return claims.get("email") or claims.get("https://api.openai.com/profile", {}).get("email")
+            except Exception:
+                return None
+        record = os.path.join(os.environ["XDG_STATE_HOME"], "firstchair/accounts/codex/.last-use.json")
+        with open(record, "w") as r:
+            stale = [{"pid": 4242, "started": "1"}] if os.environ.get("FAKE_FC_STALE", "0") != "0" else []
+            json.dump({"at": 1, "profile": args[3], "email": email_of(data),
+                       "previous": {"email": email_of(before)}, "stale": stale}, r)
         pids = json.loads(os.environ.get("FAKE_FC_PIDS", "[]"))
         print(json.dumps({"provider": "codex", "profile": args[3], "runningPids": pids, "callerPids": []}))
     elif args[:2] == ["auth", "sync"]:
@@ -416,8 +441,8 @@ class CliParsingTest(unittest.TestCase):
             "active": {"email": "ada.tester@example.com"},
             "profiles": [
                 {"profile": "personal", "email": "bo.sample@example.org",
-                 "usedPercent": 38, "status": "ready"},
-                {"profile": "gone", "email": None, "usedPercent": None, "status": None},
+                 "usedPercent": 38, "status": "ready", "workspace": None},
+                {"profile": "gone", "email": None, "usedPercent": None, "status": None, "workspace": None},
             ],
             "reverted": None, "repaired": None,
         })
@@ -509,14 +534,14 @@ class CliProcessTest(unittest.TestCase):
         self.assertEqual(chatgpt["active"], {"email": "ada.tester@example.com"})
         self.assertEqual(chatgpt["profiles"], [
             {"profile": "personal", "email": "bo.sample@example.org",
-             "usedPercent": 38, "status": "ready"},
-            {"profile": "work", "email": None, "usedPercent": 100, "status": "exhausted"},
+             "usedPercent": 38, "status": "ready", "workspace": None},
+            {"profile": "work", "email": None, "usedPercent": 100, "status": "exhausted", "workspace": None},
         ])
         grok = self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "grok")
         self.assertIsNone(grok["active"])
         self.assertEqual(grok["profiles"], [
             {"profile": "side", "email": "cy.example@example.net",
-             "usedPercent": None, "status": None},
+             "usedPercent": None, "status": None, "workspace": None},
         ])
 
         # `codex login` as someone else: the bridge notices on its next poll.
@@ -639,6 +664,81 @@ class CliProcessTest(unittest.TestCase):
         self.send({"cmd": "use", "service": "chatgpt", "email": "bo.sample@example.org", "reqId": 7})
         self.assertEqual(self.recv_until(lambda m: m.get("reqId") == 7)["stale"], 2)
 
+    def test_picking_the_written_back_account_yourself_is_not_undone(self) -> None:
+        write_codex(Path(self.env["XDG_STATE_HOME"]) / "firstchair/accounts/codex/ada",
+                    {"email": "ada.tester@example.com"})
+        record = Path(self.env["XDG_STATE_HOME"]) / "firstchair/accounts/codex/.last-use.json"
+        record.write_text(json.dumps({"at": time.time(), "profile": "personal", "email": "bo.sample@example.org",
+                                      "previous": {"profile": "ada", "email": "ada.tester@example.com"},
+                                      "stale": [{"pid": 4242, "started": "1"}]}))
+        # Written back, and repaired once already a moment ago: held for the user.
+        self.start(FAKE_FC_STALE="1")
+        self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "chatgpt")
+        write_codex(self.codex, {"email": "ada.tester@example.com"})
+        held = self.recv_until(lambda m: m["type"] == "cli" and m["active"] == {"email": "ada.tester@example.com"})
+        self.assertTrue(held["reverted"]["repairable"])
+        uses = lambda: self.log.read_text().splitlines().count("auth use codex ada")  # noqa: E731
+        # The user picks Ada in the popup: First Chair records it, so it isn't "repaired" away.
+        self.send({"cmd": "use", "service": "chatgpt", "email": "ada.tester@example.com", "reqId": 3})
+        answer = self.recv_until(lambda m: m.get("reqId") == 3)
+        self.assertEqual((answer["ok"], answer["profile"], answer["already"]), (True, "ada", True))
+        self.assertEqual(uses(), 1)
+        settled = self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "chatgpt")
+        self.assertIsNone(settled["reverted"])
+        self.assertIsNone(settled["repaired"])
+        time.sleep(1.5)  # several polls
+        # Only the bridge's own repair at start-up; the user's pick stands.
+        self.assertEqual(self.log.read_text().splitlines().count("auth use codex personal"), 1)
+
+    def test_a_revert_check_runs_once_a_minute_not_every_poll(self) -> None:
+        record = Path(self.env["XDG_STATE_HOME"]) / "firstchair/accounts/codex/.last-use.json"
+        record.write_text(json.dumps({"at": time.time(), "profile": "personal", "email": "bo.sample@example.org",
+                                      "previous": {"profile": None, "email": "ada.tester@example.com"},
+                                      "stale": [{"pid": 4242, "started": "1"}]}))
+        self.start(FAKE_FC_STALE="0")  # The terminals closed; Ada is the user's own sign-in.
+        self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "grok")
+        time.sleep(2)  # four polls
+        self.assertEqual(self.log.read_text().splitlines().count("auth current codex"), 1)
+
+    def test_a_failing_sync_is_retried_slowly_reported_once_and_blocks_repair(self) -> None:
+        record = Path(self.env["XDG_STATE_HOME"]) / "firstchair/accounts/codex/.last-use.json"
+        record.write_text(json.dumps({"at": time.time(), "profile": "personal", "email": "bo.sample@example.org",
+                                      "previous": {"profile": None, "email": "ada.tester@example.com"},
+                                      "stale": [{"pid": 4242, "started": "1"}]}))
+        self.start(FAKE_FC_MODE="sync-fails", FAKE_FC_STALE="1")
+        error = self.recv_until(lambda m: m["type"] == "error")
+        self.assertEqual(error["service"], "chatgpt")
+        self.assertIn("auth sync codex", error["message"])
+        self.assertNotIn("eyJ", error["message"], "token-like text is scrubbed")
+        time.sleep(2)
+        calls = self.log.read_text().splitlines()
+        self.assertEqual(calls.count("auth sync codex"), 1)
+        # Ada's newest tokens aren't saved, so Bo isn't put back over them.
+        self.assertNotIn("auth use codex personal", calls)
+        self.assertEqual(sum(1 for raw in self.raw if b'"type": "error"' in raw or b'"type":"error"' in raw), 1)
+
+    def test_use_picks_the_profile_for_the_right_workspace(self) -> None:
+        accounts = Path(self.env["XDG_STATE_HOME"]) / "firstchair/accounts/codex"
+        write_codex(accounts / "hello-county", {"email": "hello@example.com"}, workspace="ws-county")
+        write_codex(accounts / "hello-personal", {"email": "hello@example.com"}, workspace="ws-personal")
+        write_codex(self.codex, {"email": "hello@example.com"}, workspace="ws-county")
+        self.start()
+        chatgpt = self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "chatgpt")
+        self.assertEqual(chatgpt["active"], {"email": "hello@example.com", "workspace": "ws-county"})
+        self.send({"cmd": "use", "service": "chatgpt", "email": "hello@example.com",
+                   "workspace": "ws-county", "reqId": 1})
+        self.assertTrue(self.recv_until(lambda m: m.get("reqId") == 1)["already"])
+        self.send({"cmd": "use", "service": "chatgpt", "email": "hello@example.com",
+                   "workspace": "ws-personal", "reqId": 2})
+        answer = self.recv_until(lambda m: m.get("reqId") == 2)
+        self.assertEqual((answer["profile"], answer["already"]), ("hello-personal", False))
+        self.send({"cmd": "use", "service": "chatgpt", "email": "hello@example.com",
+                   "workspace": "ws-elsewhere", "reqId": 4})
+        self.assertIn("in workspace ws-elsewhere", self.recv_until(lambda m: m.get("reqId") == 4)["error"])
+        self.send({"cmd": "use", "service": "chatgpt", "email": "hello@example.com",
+                   "workspace": "../etc", "profile": "hello-county", "reqId": 5})
+        self.assertEqual(self.recv_until(lambda m: m.get("reqId") == 5)["profile"], "hello-county")
+
     def test_revert_rules(self) -> None:
         record = {"at": 1000.0, "profile": "b", "email": "bo@example.org", "previousEmail": "ada@example.com"}
         recorded = {**record, "stale": 1}
@@ -646,8 +746,31 @@ class CliProcessTest(unittest.TestCase):
         self.assertIsNone(cswap_bridge.reverted("ada@example.com", recorded, now=1000.0, stale_running=0))
         self.assertIsNone(cswap_bridge.reverted("ada@example.com", {**record, "stale": 0}, now=1000.0, stale_running=0))
         self.assertIsNone(cswap_bridge.reverted("bo@example.org", recorded, now=1000.0, stale_running=1))
+        # A clean switch: going back is the user's own doing, whatever First Chair says now.
+        self.assertIsNone(cswap_bridge.reverted("ada@example.com", {**record, "stale": 0}, now=1000.0))
         # First Chair couldn't say: the time window decides, and the user does the switching back.
         self.assertFalse(cswap_bridge.reverted("ada@example.com", recorded, now=1000.0)["repairable"])
+
+    def test_a_held_revert_is_not_repaired_until_the_user_acts(self) -> None:
+        runs: list[tuple] = []
+        bridge = cswap_bridge.Bridge(None, 1, "/fake/firstchair")
+        snapshot = {"reverted": {"email": "ada@example.com", "target": "bo@example.org",
+                                 "profile": "bo", "repairable": True}}
+        with mock.patch.object(cswap_bridge, "run_firstchair", lambda *a, **k: runs.append(a) or {}), \
+                mock.patch.object(bridge, "cli_snapshot", lambda service: {"reverted": None}):
+            bridge.repair("chatgpt", snapshot)  # first write-back: repaired
+            bridge.repair("chatgpt", snapshot)  # again within five minutes: held
+            bridge._repair_tried["codex"] -= 3600  # an hour later, still the same terminal
+            bridge.repair("chatgpt", snapshot)
+            self.assertEqual(len(runs), 1)
+            bridge.repair("chatgpt", {"reverted": None})  # settled (the user switched back)
+            bridge.repair("chatgpt", snapshot)
+            self.assertEqual(len(runs), 2)
+
+    def test_scrub_keeps_token_like_text_out(self) -> None:
+        text = "boom: refresh_token=" + "A" * 60 + " in /home/x"
+        self.assertNotIn("A" * 32, cswap_bridge.scrub(text))
+        self.assertIn("boom", cswap_bridge.scrub(text))
 
     def test_an_old_switch_is_not_a_revert(self) -> None:
         record = {"at": 1000.0, "profile": "b", "email": "bo@example.org", "previousEmail": "ada@example.com"}

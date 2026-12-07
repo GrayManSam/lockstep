@@ -178,6 +178,9 @@ const probeIdentity = (id) => PROBES[id]();
 /* -------------------------------------------------------------- helpers --- */
 
 const sameEmail = (a, b) => Boolean(a && b) && a.toLowerCase() === b.toLowerCase();
+/** Same email, and the same workspace when both name one. */
+const sameLogin = (a, b) =>
+  sameEmail(a?.email, b?.email) && !(a?.orgUuid && b?.orgUuid && a.orgUuid !== b.orgUuid);
 const str = (v, max = 200) => (typeof v === "string" && v ? v.slice(0, max) : null);
 
 /** Claude always; ChatGPT and Grok once their tab is turned on. */
@@ -312,7 +315,7 @@ async function updateBadge(stateArg, idArg) {
   const cli = await cliActive(id);
   const loggedIn = await isLoggedIn(svc);
   const behind =
-    followsCli(state, id) && cli?.email && !(loggedIn && sameEmail(active?.email, cli.email)) ? cli : null;
+    followsCli(state, id) && cli?.email && !(loggedIn && sameLogin(active, cli)) ? cli : null;
 
   let text = active ? initials(active) : "";
   let color = active?.color || "#6b6966";
@@ -540,10 +543,13 @@ async function switchTo(id, accountId, source = "user") {
   }
   if (id !== "claude" && source !== "cli" && serviceSettings(state.settings, id).reverseSync && target.email && bridgeConnected()) {
     await chrome.storage.session.set({
-      [GUARD_KEY]: { email: target.email, until: Date.now() + 30_000, service: id }
+      [GUARD_KEY]: { email: target.email, orgUuid: target.orgUuid || null, until: Date.now() + 30_000, service: id }
     });
     try {
-      const res = await requestBridge({ cmd: "use", service: id, email: target.email }, 90_000);
+      const res = await requestBridge(
+        { cmd: "use", service: id, email: target.email, workspace: target.orgUuid || undefined },
+        90_000
+      );
       if (!res.ok) notes.push(`First Chair: ${res.error || "switch failed"}`);
       else if (!res.already) notes.push(`${svc.cliName} switched to ${target.email} (First Chair ${res.profile}).${staleNote(svc, res.stale)}`);
     } catch (err) {
@@ -956,7 +962,7 @@ async function followCliOnce(id, force) {
 
   const guard = (await chrome.storage.session.get(GUARD_KEY))[GUARD_KEY];
   const guardFor = guard && (guard.service || "claude") === id;
-  if (!force && guardFor && sameEmail(guard.email, cli.email) && Date.now() < guard.until) {
+  if (!force && guardFor && sameLogin(guard, cli) && Date.now() < guard.until) {
     await chrome.storage.session.remove(GUARD_KEY); // the switch we asked for: already here
     return null;
   }
@@ -997,16 +1003,22 @@ async function followCliOnce(id, force) {
 
 const EMAIL = /^[^\s@]{1,100}@[^\s@]{1,150}$/;
 const pickEmail = (v) => (typeof v === "string" && EMAIL.test(v) ? v : null);
+const WORKSPACE = /^[A-Za-z0-9_-]{1,80}$/;
+const pickWorkspace = (v) => (typeof v === "string" && WORKSPACE.test(v) ? v : null);
 const pickPercent = (v) => (Number.isFinite(v) && v >= 0 && v <= 1000 ? Math.round(v) : null);
 
 /** What the bridge says about one First Chair service: names, emails and usage only. */
 function pickCli(msg) {
   return {
     found: Boolean(msg?.found),
-    active: pickEmail(msg?.active?.email) ? { email: pickEmail(msg.active.email) } : null,
+    // orgUuid: the ChatGPT workspace of a Codex sign-in, as chatgpt.com's _account cookie names it.
+    active: pickEmail(msg?.active?.email)
+      ? { email: pickEmail(msg.active.email), orgUuid: pickWorkspace(msg.active.workspace) }
+      : null,
     profiles: (Array.isArray(msg?.profiles) ? msg.profiles : []).slice(0, 100).map((p) => ({
       profile: str(p?.profile, 40),
       email: pickEmail(p?.email),
+      orgUuid: pickWorkspace(p?.workspace),
       usedPercent: pickPercent(p?.usedPercent),
       status: str(p?.status, 30)
     })),
@@ -1017,8 +1029,8 @@ function pickCli(msg) {
             email: pickEmail(msg.reverted.email),
             target: pickEmail(msg.reverted.target),
             profile: str(msg.reverted.profile, 40),
-            // First Chair recorded the session that did it and it still runs, but the
-            // bridge already switched back once in the last few minutes.
+            // First Chair recorded the session that did it and it still runs. The bridge
+            // switches back on its own unless that already failed or keeps being undone.
             repairable: msg.reverted.repairable === true
           }
         : null,
@@ -1034,13 +1046,13 @@ async function storeCli(id, msg) {
   const picked = pickCli(msg);
   let before = null;
   await patchBridgeStatus((status) => {
-    before = status.cli?.[id]?.active?.email || null;
+    before = status.cli?.[id]?.active || null;
     // A good report clears an earlier First Chair error for this service.
     const cliErrors = { ...(status.cliErrors || {}) };
     delete cliErrors[id];
     return { cli: { ...(status.cli || {}), [id]: picked }, cliErrors };
   });
-  return !sameEmail(before, picked.active?.email) && Boolean(picked.active?.email);
+  return Boolean(picked.active?.email) && !sameLogin(before, picked.active);
 }
 
 async function onBridgeMessage(msg) {
@@ -1077,10 +1089,12 @@ async function onBridgeMessage(msg) {
       const message = String(msg.message || "cswap error").slice(0, 500);
       // First Chair and CLI trouble must not read as a broken cswap link.
       if (/^(firstchair failed|cli check failed)/.test(message)) {
-        await patchBridgeStatus({
+        // A message about one service goes to its tab only.
+        const ids = OPTIONAL_SERVICE_IDS.includes(msg.service) ? [msg.service] : OPTIONAL_SERVICE_IDS;
+        await patchBridgeStatus((status) => ({
           cliError: message,
-          cliErrors: Object.fromEntries(OPTIONAL_SERVICE_IDS.map((x) => [x, message]))
-        });
+          cliErrors: { ...(status.cliErrors || {}), ...Object.fromEntries(ids.map((x) => [x, message])) }
+        }));
       } else await patchBridgeStatus({ error: message });
       break;
     }
@@ -1118,7 +1132,10 @@ async function reapplyCli(id) {
   const revert = (await bridgeStatus()).cli?.[id]?.reverted;
   if (!revert || !bridgeConnected()) throw new Error(`Nothing to switch back: ${svc.cliName} is where First Chair left it.`);
   await chrome.storage.session.set({ [GUARD_KEY]: { email: revert.target, until: Date.now() + 30_000, service: id } });
-  const res = await requestBridge({ cmd: "use", service: id, email: revert.target }, 90_000);
+  const res = await requestBridge(
+    { cmd: "use", service: id, email: revert.target, profile: revert.profile || undefined },
+    90_000
+  );
   if (!res.ok) throw new Error(`First Chair: ${res.error || "switch failed"}`);
   await setFollowNote(id, null);
   return viewModel({ note: `${svc.cliName} is back on ${revert.target}.${staleNote(svc, res.stale)}` });
