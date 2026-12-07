@@ -117,7 +117,11 @@ function renderLock(v) {
   const on = v.state.lockEnabled;
   const unlocked = v.unlocked;
   $("lock-state").textContent = !on
-    ? "Off. Saved sessions are stored unencrypted in this browser profile. With 8 accounts, turning the lock on is strongly recommended."
+    ? `Off. Saved sessions are stored unencrypted in this browser profile.${
+        v.state.accounts.length > 1
+          ? ` With ${v.state.accounts.length} accounts saved, turning the lock on is strongly recommended.`
+          : ""
+      }`
     : unlocked
       ? "On and unlocked until the browser closes."
       : "On and locked. Unlock to switch, save or export.";
@@ -219,7 +223,7 @@ $("import").addEventListener("submit", async (e) => {
   const file = $("import-file").files[0];
   const passphrase = $("import-pass").value;
   $("import-pass").value = "";
-  if (!file) return;
+  if (!file) return notify("Choose a backup file first.");
   notify("Decrypting backup…", true);
   run(async () => send("importBackup", { text: await file.text(), passphrase }));
 });

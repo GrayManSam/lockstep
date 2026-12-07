@@ -413,6 +413,14 @@ test("when the bridge goes away, a waiting request fails at once and its last st
   assert.notEqual(chrome._badge, "≠");
 });
 
+test("the exclusion list can't remove the login itself", async () => {
+  for (const exclude of [["sessionKey"], ["*"], ["session*"], ["lastActive*"]]) {
+    await assert.rejects(message(chrome, "setSettings", { settings: { exclude } }), /can't be excluded/);
+  }
+  const v = await message(chrome, "setSettings", { settings: { exclude: ["cf_*", " __cf_bm ", ""] } });
+  assert.deepEqual(v.state.settings.exclude, ["cf_*", "__cf_bm"]);
+});
+
 test("messages from web pages are ignored", () => {
   const res = chrome._events.onMessage({ type: "getState" }, { id: "other", url: "https://evil.example/" }, () => {
     throw new Error("must not answer");

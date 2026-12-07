@@ -13,6 +13,8 @@ import {
   clearCookies,
   isLoggedIn,
   liveSessionCookie,
+  makeExcluder,
+  SESSION_COOKIE,
   liveSessionHash,
   logCookieNames,
   ORG_COOKIE,
@@ -473,7 +475,12 @@ async function setSettings(patch) {
   const state = await getState();
   const s = { ...state.settings };
   if (Array.isArray(patch.exclude)) {
-    s.exclude = patch.exclude.map((n) => String(n).trim()).filter(Boolean).slice(0, 50);
+    const exclude = patch.exclude.map((n) => String(n).trim()).filter(Boolean).slice(0, 50);
+    const excluded = makeExcluder(exclude);
+    for (const name of [SESSION_COOKIE, ORG_COOKIE]) {
+      if (excluded(name)) throw new Error(`${name} can't be excluded: switching depends on it.`);
+    }
+    s.exclude = exclude;
   }
   for (const key of ["bridgeEnabled", "followCswap", "restartCic", "reverseSync"]) {
     if (typeof patch[key] === "boolean") s[key] = patch[key];
