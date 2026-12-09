@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 VERSION="$(node -p "require('./manifest.json').version")"
 OUT="dist/lockstep-${VERSION}.zip"
 
-node --test tests/extension.test.mjs tests/services.test.mjs
+node --test tests/extension.test.mjs tests/services.test.mjs tests/signins.test.mjs
 python3 -m unittest discover -s tests
 
 rm -rf dist
