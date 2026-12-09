@@ -1207,6 +1207,17 @@ function pickCli(msg) {
             repairable: msg.reverted.repairable === true
           }
         : null,
+    // First Chair's last switch of the default sign-in, and who made it.
+    lastSwitch:
+      pickEmail(msg?.lastSwitch?.email) && Number.isFinite(msg.lastSwitch.at)
+        ? {
+            email: pickEmail(msg.lastSwitch.email),
+            profile: str(msg.lastSwitch.profile, 40),
+            at: msg.lastSwitch.at * 1000,
+            source: ["auto", "user"].includes(msg.lastSwitch.source) ? msg.lastSwitch.source : null,
+            reason: str(msg.lastSwitch.reason, 120)
+          }
+        : null,
     // The bridge switched back after such a session wrote its old login back.
     repaired:
       pickEmail(msg?.repaired?.email) && pickEmail(msg?.repaired?.target) && Number.isFinite(msg.repaired.at)
@@ -1227,7 +1238,20 @@ async function storeCli(id, msg) {
   });
   // A move: another email, or a workspace that differs from the one reported before.
   const now = picked.active;
-  return Boolean(now?.email) && (!sameEmail(before?.email, now.email) || Boolean(now.orgUuid && now.orgUuid !== before?.orgUuid));
+  const moved = Boolean(now?.email) && (!sameEmail(before?.email, now.email) || Boolean(now.orgUuid && now.orgUuid !== before?.orgUuid));
+  if (moved && before?.email) {
+    // Who moved it: First Chair's switch landed on this sign-in, or something else did
+    // (a by-hand login, or a running session writing its old login back).
+    const fc = picked.lastSwitch && sameEmail(picked.lastSwitch.email, now.email) ? picked.lastSwitch : null;
+    logEvent("cli-moved", {
+      service: id,
+      cli: SERVICES[id].cliName,
+      to: now.email,
+      by: fc ? (fc.source === "auto" ? "First Chair (automatic)" : "First Chair") : picked.reverted ? "a running session wrote its old login back" : "outside First Chair",
+      reason: fc?.reason || null
+    });
+  }
+  return moved;
 }
 
 async function onBridgeMessage(msg) {
@@ -1254,7 +1278,10 @@ async function onBridgeMessage(msg) {
       if (report !== cswapReports) break;
       const cswap = pickAccount(msg);
       await patchBridgeStatus({ cswap, error: null });
-      if (!sameEmail(before?.email, cswap.email)) console.info("[Lockstep] cswap is on account", cswap.number);
+      if (!sameEmail(before?.email, cswap.email)) {
+        console.info("[Lockstep] cswap is on account", cswap.number);
+        if (before?.email) logEvent("cli-moved", { service: "claude", cli: "cswap", to: cswap.email, number: cswap.number });
+      }
       await exclusive(() => (report === cswapReports ? followCswap() : null));
       break;
     }

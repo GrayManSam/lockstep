@@ -444,10 +444,10 @@ class CliParsingTest(unittest.TestCase):
                  "usedPercent": 38, "status": "ready", "workspace": None},
                 {"profile": "gone", "email": None, "usedPercent": None, "status": None, "workspace": None},
             ],
-            "reverted": None, "repaired": None,
+            "reverted": None, "repaired": None, "lastSwitch": None,
         })
         self.assertEqual(grok, {"service": "grok", "found": True, "active": None, "profiles": [],
-                                "reverted": None, "repaired": None})
+                                "reverted": None, "repaired": None, "lastSwitch": None})
 
     def test_firstchair_failure_reported_once(self) -> None:
         sent: list[dict] = []
@@ -525,7 +525,7 @@ class CliProcessTest(unittest.TestCase):
     def test_cli_session(self) -> None:
         self.start()
         hello = self.recv()
-        self.assertEqual(hello["version"], "0.2.0")
+        self.assertEqual(hello["version"], "0.3.0")
         self.assertFalse(hello["cswapFound"])
         self.assertTrue(hello["firstchairFound"])
 
@@ -620,6 +620,24 @@ class CliProcessTest(unittest.TestCase):
         self.assertIsNone(self.recv_until(lambda m: m["type"] == "cli")["reverted"])
         write_codex(self.codex, {"email": "dee.sample@example.com"})
         self.assertIsNone(self.recv_until(lambda m: m["type"] == "cli")["reverted"])
+        self.assertNotIn(SECRET.encode(), b"".join(self.raw))
+
+    def test_first_chairs_last_switch_reaches_the_browser_with_who_made_it(self) -> None:
+        record = Path(self.env["XDG_STATE_HOME"]) / "firstchair/accounts/codex/.last-use.json"
+        # The automatic switcher moved the default to Ada, recorded through `auth use`.
+        record.write_text(json.dumps({"at": time.time() - 30, "profile": "work", "email": "ada.tester@example.com",
+                                      "previous": {"profile": "personal", "email": "bo.sample@example.org"},
+                                      "source": "auto", "reason": "codex 91% >= 90%  key=" + "Ab9" * 20,
+                                      "token": SECRET}))
+        self.start()
+        chatgpt = self.recv_until(lambda m: m["type"] == "cli" and m["service"] == "chatgpt")
+        last = chatgpt["lastSwitch"]
+        self.assertEqual(last["email"], "ada.tester@example.com")
+        self.assertEqual((last["profile"], last["source"]), ("work", "auto"))
+        self.assertTrue(last["reason"].startswith("codex 91% >= 90%"))
+        self.assertNotIn("Ab9" * 10, last["reason"], "token-like text never reaches the browser")
+        # Ada is where First Chair put her: not a write-back.
+        self.assertIsNone(chatgpt["reverted"])
         self.assertNotIn(SECRET.encode(), b"".join(self.raw))
 
     def test_a_terminal_left_on_the_old_login_is_switched_back(self) -> None:
@@ -804,6 +822,24 @@ class CliProcessTest(unittest.TestCase):
         # First Chair couldn't say: the time window decides, and the user does the switching back.
         self.assertFalse(cswap_bridge.reverted("ada@example.com", recorded, now=1000.0)["repairable"])
 
+    def test_an_automatic_switch_back_recorded_by_first_chair_is_not_a_revert(self) -> None:
+        # A -> B, then B -> A again, each through `auth use`: the record always names
+        # where First Chair put the default, so A is never mistaken for a write-back.
+        to_b = {"at": 1000.0, "profile": "b", "email": "bo@example.org", "previousEmail": "ada@example.com",
+                "stale": 1, "source": "auto"}
+        self.assertIsNotNone(cswap_bridge.reverted("ada@example.com", to_b, now=1100.0, stale_running=1))
+        back_to_a = {"at": 1200.0, "profile": "a", "email": "ada@example.com", "previousEmail": "bo@example.org",
+                     "stale": 1, "source": "auto"}
+        self.assertIsNone(cswap_bridge.reverted("ada@example.com", back_to_a, now=1300.0, stale_running=1))
+
+    def test_switch_fields_are_cleaned(self) -> None:
+        self.assertIsNone(cswap_bridge.clean_reason(None))
+        self.assertIsNone(cswap_bridge.clean_reason("   "))
+        self.assertEqual(cswap_bridge.clean_reason("a\n b"), "a b")
+        self.assertLessEqual(len(cswap_bridge.clean_reason("x " * 500)), 120)
+        self.assertIsNone(cswap_bridge.last_switch(None))
+        self.assertIsNone(cswap_bridge.last_switch({"email": None}))
+
     def test_a_held_revert_is_not_repaired_until_the_user_acts(self) -> None:
         runs: list[tuple] = []
         bridge = cswap_bridge.Bridge(None, 1, "/fake/firstchair")
@@ -875,7 +911,7 @@ class CliProcessTest(unittest.TestCase):
         for service in ("chatgpt", "grok"):
             msg = self.recv()
             self.assertEqual(msg, {"type": "cli", "service": service, "found": False,
-                                   "active": None, "profiles": [], "reverted": None, "repaired": None})
+                                   "active": None, "profiles": [], "reverted": None, "repaired": None, "lastSwitch": None})
         self.send({"cmd": "cli", "service": "grok", "reqId": 2})
         self.assertTrue(self.recv_until(lambda m: m.get("reqId") == 2)["ok"])
 

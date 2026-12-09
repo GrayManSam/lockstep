@@ -22,12 +22,16 @@ const SECRETS = ["GPT-C-0", "GPT-C-1", "GPT-D-0", "GPT-D-1", "GROK-G", "GROK-H",
 const jarValue = (name, domain) =>
   [...chrome._jar.values()].find((c) => c.name === name && (!domain || c.domain === domain))?.value;
 
+// People whose ChatGPT session the site has ended: NextAuth then answers {}.
+const deadGpt = new Set();
 // Each site answers "who is this?" from whichever login cookie is live.
 globalThis.fetch = async (url) => {
   const u = String(url);
   const reply = (body) => ({ ok: true, text: async () => JSON.stringify(body), json: async () => body });
   if (u.startsWith("https://chatgpt.com/api/auth/session")) {
-    const who = PEOPLE[jarValue("__Secure-next-auth.session-token.0")?.match(/GPT-([CD])/)?.[1]];
+    const token = jarValue("__Secure-next-auth.session-token.0");
+    const letter = token?.match(/GPT-([CD])/)?.[1];
+    const who = deadGpt.has(letter) ? null : PEOPLE[letter];
     // The real endpoint also returns an access token: it must never be stored.
     const ws = jarValue("_account", "chatgpt.com") || who?.ws;
     return who ? reply({ user: who, account: ws ? { id: ws } : undefined, accessToken: "ACCESS-TOKEN" }) : reply({});
@@ -611,6 +615,41 @@ test("naming a Grok session that grok.com didn't name lets the Grok CLI match it
   v = await message(chrome, "getState");
   assert.equal(v.state.services.grok.activeId, unnamed.id);
   assert.doesNotMatch(v.bridge.followNotes?.grok || "", /No browser session/);
+});
+
+test("First Chair's automatic Codex switch is recorded with who made it and why", async () => {
+  const port = chrome._port();
+  const report = (who, lastSwitch = null) =>
+    port._emit({ type: "cli", service: "chatgpt", found: true, active: { email: PEOPLE[who].email }, profiles: [], lastSwitch });
+  report("C");
+  await new Promise((r) => setTimeout(r, 30));
+  report("D", { email: PEOPLE.D.email, profile: "work", at: Date.now() / 1000, source: "auto", reason: "codex 91% >= 90%" });
+  await new Promise((r) => setTimeout(r, 60));
+  report("C"); // and something outside First Chair moved it back
+  await new Promise((r) => setTimeout(r, 60));
+  const moves = (await message(chrome, "events")).events.filter((e) => e.kind === "cli-moved" && e.service === "chatgpt");
+  const auto = moves.filter((e) => e.to === PEOPLE.D.email).at(-1);
+  assert.equal(auto.by, "First Chair (automatic)");
+  assert.equal(auto.reason, "codex 91% >= 90%");
+  assert.equal(auto.cli, "Codex");
+  assert.equal(moves.at(-1).to, PEOPLE.C.email);
+  assert.equal(moves.at(-1).by, "outside First Chair");
+});
+
+test("a ChatGPT login the site ended while saved is caught at the switch", async () => {
+  await message(chrome, "setSettings", { settings: { services: { chatgpt: { follow: false } } } });
+  const v0 = await message(chrome, "getState", { service: "chatgpt" });
+  const box = v0.state.services.chatgpt;
+  const other = box.accounts.find((a) => a.id !== box.activeId && !a.needsRelogin);
+  assert.ok(other, "a second ChatGPT account to switch to");
+  // Its saved token is the one the fake site now refuses.
+  deadGpt.add(other.email === PEOPLE.C.email ? "C" : "D");
+  const v = await message(chrome, "switchTo", { service: "chatgpt", id: other.id });
+  assert.equal(v.state.services.chatgpt.accounts.find((a) => a.id === other.id).needsRelogin, true);
+  const last = (await message(chrome, "events")).events.filter((e) => e.kind === "switch").at(-1);
+  assert.equal(last.service, "chatgpt");
+  assert.equal(last.result, "site rejected the saved login");
+  deadGpt.clear();
 });
 
 test("no cookie value ever reached the console", () => {

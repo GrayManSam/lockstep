@@ -39,6 +39,9 @@ Host -> extension
       firstchair list and usage run at most once a minute, never with --refresh;
       auth sync only when a default sign-in changes, auth current only while one
       looks reverted (and then once a minute).
+      "lastSwitch" is First Chair's last switch of the default sign-in
+      ({"email", "profile", "at", "source": "auto"|"user"|null, "reason"}) or null,
+      read from its .last-use.json.
   {"type": "result", "reqId": 1, "ok": true, ...}
 
 Extension -> host
@@ -78,7 +81,7 @@ import threading
 import time
 from typing import Any, BinaryIO
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 MAX_INBOUND = 64 * 1024  # the extension only ever sends small commands
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+$")
 MAX_EMAIL = 254
@@ -275,7 +278,27 @@ def last_use(provider: str) -> dict[str, Any] | None:
         # How many sessions the switch left on the old account; None when
         # First Chair couldn't tell (or predates 0.1.0a4).
         "stale": len(stale) if isinstance(stale, list) else None,
+        # Who switched: First Chair's automatic switcher ("auto") or a person
+        # ("user"); None when First Chair doesn't say. reason: its short why.
+        "source": data.get("source") if data.get("source") in ("auto", "user") else None,
+        "reason": clean_reason(data.get("reason")),
     }
+
+
+def clean_reason(value: Any) -> str | None:
+    """A switch reason for the browser: one short line, no token-like text."""
+    if not isinstance(value, str):
+        return None
+    line = " ".join(value.split())[:120]
+    line = scrub(line, 120) if line else ""
+    return line or None
+
+
+def last_switch(record: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The part of First Chair's last switch the browser may show."""
+    if not record or not record.get("email"):
+        return None
+    return {key: record.get(key) for key in ("email", "profile", "at", "source", "reason")}
 
 
 # `firstchair auth current` is asked at most this often per provider, since
@@ -641,6 +664,7 @@ class Bridge:
             "profiles": profiles,
             "reverted": reverted(email, record, stale_running=self.stale_running(provider, email, record)),
             "repaired": self._repaired.get(provider),
+            "lastSwitch": last_switch(record),
         }
 
     def repair(self, service: str, snapshot: dict[str, Any]) -> dict[str, Any]:
