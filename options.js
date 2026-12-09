@@ -1,7 +1,7 @@
 /* Options: manage accounts, lock, backup, cswap sync, cookie exclusions. */
 
 import { SERVICES, OPTIONAL_SERVICE_IDS } from "./lib/services.js";
-import { boxFor, cliLine, cswapNumberFor, initials, liveFor, profileFor, send, syncLine } from "./lib/ui.js";
+import { boxFor, cliLine, cswapNumberFor, eventSentence, initials, liveFor, profileFor, send, syncLine } from "./lib/ui.js";
 
 const $ = (id) => document.getElementById(id);
 let view = null;
@@ -398,12 +398,8 @@ send("getState")
 /* ------------------------------------------------------ sign-in history --- */
 
 function eventLine(e) {
-  const when = new Date(e.t).toLocaleString();
-  const rest = Object.entries(e)
-    .filter(([k, v]) => k !== "t" && k !== "kind" && v !== null && v !== undefined)
-    .map(([k, v]) => `${k}=${v}`)
-    .join(" ");
-  return `${when}  ${e.kind}${rest ? "  " + rest : ""}`;
+  const when = new Date(e.t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return `${when}  ${eventSentence(e)}`;
 }
 
 let eventText = "";

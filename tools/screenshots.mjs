@@ -5,7 +5,9 @@
  *
  *   node tools/screenshots.mjs [path-to-chromium]
  *
- * Writes docs/assets/popup.png, popup-locked.png, popup-chatgpt.png, popup-grok.png, options.png.
+ * Writes docs/assets/popup.png, popup-locked.png, popup-chatgpt.png, popup-grok.png, options.png,
+ * options-history.png, options-sync.png, popup-clean.png,
+ * popup-clean2.png (Personal active, for the promo video), popup-gptclean.png.
  */
 
 import { execFile, execFileSync } from "node:child_process";
@@ -55,10 +57,12 @@ const gptAccounts = [
   needsRelogin: false
 }));
 
-function view({ locked = false } = {}) {
+function view({ locked = false, active = "p0" } = {}) {
+  const on = accounts.find((a) => a.id === active);
+  const cswapNumber = people.find((p) => p[1] === on.email)?.[2] ?? 3;
   return {
     state: {
-      activeId: "p0",
+      activeId: active,
       lockEnabled: true,
       settings: {
         exclude: ["cf_clearance", "__cf_bm"],
@@ -85,8 +89,8 @@ function view({ locked = false } = {}) {
     adding: false,
     bridge: {
       connected: true,
-      hostVersion: "0.1.0",
-      cswap: { number: 3, email: "ada.work@example.com" },
+      hostVersion: "0.3.0",
+      cswap: { number: cswapNumber, email: on.email },
       cli: {
         chatgpt: {
           found: true,
@@ -104,31 +108,53 @@ function view({ locked = false } = {}) {
   };
 }
 
+// The options page's sign-in history, as it reads after a busy morning. Made up.
+const at = (h, m) => new Date(2026, 11, 9, h, m).getTime();
+const events = [
+  { t: at(8, 2), kind: "cli-moved", service: "claude", cli: "cswap", to: "ada.work@example.com", number: 3 },
+  { t: at(8, 2), kind: "switch", service: "claude", source: "cli", from: "Personal", to: "Work", result: "ok" },
+  { t: at(8, 40), kind: "cli-moved", service: "chatgpt", cli: "Codex", to: "ada@example.org", by: "First Chair (automatic)", reason: "work: active over 5h line" },
+  { t: at(8, 40), kind: "switch", service: "chatgpt", source: "cli", from: "Work", to: "Personal", result: "ok" },
+  { t: at(9, 15), kind: "switch", service: "claude", source: "user", from: "Work", to: "Old trial", result: "site rejected the saved login" },
+  { t: at(9, 16), kind: "add-account", service: "claude", from: "Old trial" },
+  { t: at(9, 17), kind: "saved", service: "claude", account: "Old trial", during: "add account" }
+];
+
 function stub(variant) {
   const locked = variant === "-locked";
-  const tab = { "-chatgpt": "chatgpt", "-grok": "grok" }[variant] || "claude";
+  const tab = { "-chatgpt": "chatgpt", "-grok": "grok", "-gptclean": "chatgpt" }[variant] || "claude";
+  // Marketing shots: the log-out tip already dismissed.
+  const tipSeen = ["-clean", "-clean2", "-gptclean"].includes(variant);
   return `<script>
-    const VIEW = ${JSON.stringify(view({ locked }))};
+    const VIEW = ${JSON.stringify(view({ locked, active: variant === "-clean2" ? "p1" : "p0" }))};
     window.chrome = {
       runtime: {
         lastError: undefined,
-        sendMessage: (msg, cb) => setTimeout(() => cb({ ok: true, data: VIEW }), 0),
+        sendMessage: (msg, cb) =>
+          setTimeout(() => cb({ ok: true, data: msg?.type === "events" ? { events: ${JSON.stringify(events)} } : VIEW }), 0),
         openOptionsPage() {}
       },
       storage: {
         session: { onChanged: { addListener() {} } },
         // The log-out tip shows, as on a first run; the tab is the one being shot.
-        local: { get: async (k) => (k === "lockstep_tab" ? { lockstep_tab: "${tab}" } : {}), set: async () => {} }
+        local: {
+          get: async (k) =>
+            k === "lockstep_tab" ? { lockstep_tab: "${tab}" } : k === "lockstep_tip_logout_seen" ? { lockstep_tip_logout_seen: ${tipSeen} } : {},
+          set: async () => {}
+        }
       },
       tabs: { query: async () => ${JSON.stringify(variant === "-grok" ? [{ url: "https://grok.com/" }] : [])} },
       permissions: { request: async () => false }
     };
-  </script>`;
+  </script>${{
+    "-history": "<style>main > section:not(:has(#events)) { display: none }</style>",
+    "-sync": "<style>main > section:not(:has(#s-followCswap)):not(:has(#accounts)) { display: none } #status { display: none }</style>"
+  }[variant] || ""}`;
 }
 
 const server = createServer((req, res) => {
   const url = new URL(req.url, "http://x");
-  const shot = url.pathname.match(/^\/shot\/(popup|options)(-locked|-chatgpt|-grok)?\.html$/);
+  const shot = url.pathname.match(/^\/shot\/(popup|options)(-locked|-chatgpt|-grok|-history|-sync|-clean2|-clean|-gptclean)?\.html$/);
   if (shot) {
     const html = readFileSync(join(ROOT, `${shot[1]}.html`), "utf8").replace(
       "<head>",
@@ -161,15 +187,25 @@ if (!chromium) throw new Error("No Chromium found; pass its path.");
 // Chromium runs asynchronously: a synchronous call would block this server.
 const run = promisify(execFile);
 
-server.listen(0, "127.0.0.1", async () => {
+server.listen(Number(process.env.SHOT_PORT || 0), "127.0.0.1", async () => {
   const { port } = server.address();
+  if (process.env.SHOT_SERVE) {
+    // Pages only, for looking at them in a browser: http://127.0.0.1:<port>/shot/popup.html
+    console.log(`serving http://127.0.0.1:${port}/shot/`);
+    return;
+  }
   mkdirSync(OUT, { recursive: true });
   const shots = [
     ["popup.html", "popup.png", "360,600"],
     ["popup-locked.html", "popup-locked.png", "360,330"],
     ["popup-chatgpt.html", "popup-chatgpt.png", "360,520"],
     ["popup-grok.html", "popup-grok.png", "360,260"],
-    ["options.html", "options.png", "860,2250"]
+    ["options.html", "options.png", "860,2250"],
+    ["options-history.html", "options-history.png", "560,640"],
+    ["options-sync.html", "options-sync.png", "860,1180"],
+    ["popup-clean.html", "popup-clean.png", "360,600"],
+    ["popup-clean2.html", "popup-clean2.png", "360,600"],
+    ["popup-gptclean.html", "popup-gptclean.png", "360,470"]
   ];
   for (const [page, file, size] of shots) {
     await run(

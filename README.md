@@ -22,13 +22,18 @@ When Codex or Grok Build moves to another account, the browser moves with it.
 Everything stays on your computer. There's no server, no sign-up and no
 remote code.
 
+▶ **[Watch the 50-second demo](https://youtu.be/aKrC2ME1pKU)**
+
 <p align="center">
   <img src="docs/assets/popup.png" alt="The Lockstep popup: Claude Code and the browser both on account 3, a list of saved accounts with their cswap numbers, one flagged as needing a new login, and a cswap account with no browser session yet" width="360">
 </p>
 
-> Early software (`0.3.0`; ChatGPT and Grok are new in 0.3). Tested on Brave for Linux with Claude in Chrome
-> 1.0.110 and cswap 1.2.0. Chrome, Chromium and macOS should work the same
-> way but haven't been tested yet. The Windows installer is untested.
+> Early software (`0.3.1`. ChatGPT and Grok, First Chair, dead sign-ins caught at the
+> switch and the sign-in history are new in 0.3; see the
+> [release notes](https://github.com/GrayManSam/lockstep/releases)). Tested on
+> Brave for Linux with Claude in Chrome 1.0.110 and cswap 1.2.0. Chrome, Chromium and
+> macOS should work the same way but haven't been tested yet. The Windows installer is
+> untested.
 
 ## Contents
 
@@ -39,6 +44,7 @@ remote code.
 - [Follow cswap](#follow-cswap)
 - [ChatGPT and Grok](#chatgpt-and-grok)
 - [Lock and backups](#lock-and-backups)
+- [Sign-in history](#sign-in-history)
 - [Safety and privacy](#safety-and-privacy)
 - [Troubleshooting](#troubleshooting)
 - [Where things are kept](#where-things-are-kept)
@@ -117,6 +123,12 @@ For each account:
 The name and email come from claude.ai. You can rename an account, change its
 color or drag it into a new order on the settings page.
 
+If your browser is signed in to Google, Google's **One Tap** prompt could sign
+the login page in to that Google account by itself before you choose the one
+you mean. Lockstep keeps One Tap hidden on the login pages (it sets Google's own
+`g_state` cooldown cookie, which never moves with an account), so the account
+you add is the one you pick. **Continue with Google** still works.
+
 > **Never click "Log out" on claude.ai for an account you've saved.** That
 > ends the session on Anthropic's side, and Lockstep's saved copy stops
 > working. Use **Add account** instead. It only clears cookies in your browser.
@@ -137,9 +149,16 @@ color or drag it into a new order on the settings page.
   | `!` | This account's saved sign-in has ended: someone clicked Log out on claude.ai, or it expired. Lockstep notices a log-out the moment it happens. Sign in again with Add account |
   | `NEW` | A fresh login is waiting to be saved |
 
-claude.ai renews its session cookie from time to time. Lockstep saves the
-account you're leaving just before every switch, so the copy it keeps is
-always current. **↻ Update current** does the same by hand.
+claude.ai renews its session cookie from time to time. Lockstep saves each
+renewal as it happens and the account you're leaving just before every switch,
+so the copy it keeps is always current. **↻ Update current** does the same by
+hand.
+
+Right after each switch, Lockstep also asks the site whether the restored
+sign-in still works. One that was ended while it sat saved (Log out, a password
+change, "log out of all devices") is marked **needs re-login** at once, and stays
+marked until you sign in to it again: switching away never saves the dead copy
+over it. Cloudflare checks and network errors aren't mistaken for a sign-out.
 
 ## Follow cswap
 
@@ -232,6 +251,12 @@ Lockstep reads two things:
   First Chair login and how much of its limit is used. A First Chair login with
   no browser session yet is listed with **click to add it**.
 
+**Automatic switching.** First Chair can also switch Codex and Grok Build by
+itself when an account nears its limit, the way `cswap auto`
+does for Claude Code. Every such switch goes through `auth use`, so the browser
+follows it like any other, and the [sign-in history](#sign-in-history) says it
+was First Chair's automatic switch and why ("work: active over 5h line").
+
 **Switching the CLI.** `firstchair auth use codex work` makes the `work` login
 the default sign-in, the way `cswap switch` does for Claude Code. It first
 saves the login it replaces back to that login's own profile, because Codex
@@ -287,15 +312,34 @@ restore onto a browser that already has some accounts.
   <img src="docs/assets/popup-locked.png" alt="The popup while locked: a passphrase field and an Unlock button" width="360">
 </p>
 
+## Sign-in history
+
+⚙ → **Sign-in history** lists what happened to your sign-ins, newest first:
+switches (and whether you, the shortcut or the command line asked for them),
+Add account, each time a site ended a sign-in (with the browser's cause),
+logins a site rejected right after a switch, and every move of cswap, Codex or
+Grok Build (with who made it: First Chair's automatic switcher, First Chair by
+hand, or something outside it).
+
+<p align="center">
+  <img src="docs/assets/options-history.png" alt="The sign-in history: a switch to an old trial account the site rejected, Add account for it, a First Chair automatic Codex switch with its reason, and cswap moving Claude Code" width="420">
+</p>
+
+It keeps the newest 300 events, in this browser only, with account names,
+times and causes: never a cookie value. **Copy** puts it on the clipboard for a
+bug report; **Clear** deletes it.
+
 ## Safety and privacy
 
 - **Local only.** Saved sessions stay in `chrome.storage.local` on your
   computer. They're never synced to a Google or Brave account and never sent
   anywhere.
-- **Two kinds of request.** Lockstep asks claude.ai itself for the name and
-  email of an account you're saving, and talks to the local bridge. Only
-  account numbers, emails, organization ids and switch results cross the
-  bridge. Never a cookie or a token, in either direction.
+- **Two kinds of request.** Lockstep asks the site itself (claude.ai, and
+  chatgpt.com or grok.com once you turn them on) who is signed in: to name an
+  account you're saving, and right after a switch to check the sign-in still
+  works. And it talks to the local bridge. Only account numbers, emails,
+  organization and workspace ids, profile names, usage percentages and switch
+  results cross the bridge. Never a cookie or a token, in either direction.
 - **No cookie values in logs.** Lockstep logs cookie *names* when it saves an
   account, so you can see what claude.ai uses. Values never reach the console.
 - **Claude in Chrome's own data is left alone.** Lockstep writes claude.ai's
@@ -304,8 +348,12 @@ restore onto a browser that already has some accounts.
   left alone too; you can add names to that list in the settings.
 - **Small permission set:** `cookies`, `storage` and `tabs` to swap sessions
   and reload tabs, `nativeMessaging` for the bridge, `management` only to
-  restart Claude in Chrome, and access to claude.ai and anthropic.com. No
-  access to other sites, no content scripts, no remote code.
+  restart Claude in Chrome, and access to claude.ai and anthropic.com.
+  chatgpt.com and openai.com, or grok.com and x.ai, are optional: Chrome asks
+  for them only when you turn that tab on. No access to other sites, no content
+  scripts, no remote code.
+- **The only cookie Lockstep sets for itself** is Google's `g_state` on the
+  login pages, which keeps One Tap from signing in an account on its own.
 
 The full policy is in [PRIVACY.md](PRIVACY.md).
 
@@ -327,6 +375,7 @@ The full policy is in [PRIVACY.md](PRIVACY.md).
 | --- | --- |
 | Saved accounts and settings | The extension's `chrome.storage.local`, in your browser profile |
 | Unlocked key | `chrome.storage.session`, in memory only |
+| Sign-in history | The extension's `chrome.storage.local` (`lockstep_events`), newest 300 |
 | Bridge | `~/.local/share/lockstep/` (macOS: `~/Library/Application Support/lockstep/`, Windows: `%LOCALAPPDATA%\lockstep\`) |
 | Bridge registration | The browser's `NativeMessagingHosts/io.github.graymansam.lockstep.json` (Windows: the registry under `HKCU\Software\…\NativeMessagingHosts`) |
 
@@ -339,7 +388,9 @@ folder unpacked and reload it after a change.
 node --test tests/*.test.mjs            # the service worker against a fake chrome.* API
 python3 -m unittest discover -s tests    # the bridge against a fake cswap
 node tools/screenshots.mjs               # README screenshots, made-up accounts only
-tools/build.sh                           # tests, then dist/lockstep-<version>.zip
+python3 tools/store-images.py            # Chrome Web Store screenshots, tiles (after the above)
+tools/promo-video.sh                     # dist/lockstep-promo.mp4 (renders on a server, encodes here)
+tools/build.sh                           # tests, then dist/lockstep-<version>.zip and -store.zip
 ```
 
 The tests use made-up accounts only. They cover:
@@ -348,7 +399,13 @@ The tests use made-up accounts only. They cover:
   renewed session cookie)
 - never saving a manual login over the wrong account, including a teammate's
   login in the same Team
-- flagging expired sessions
+- flagging expired sessions, catching a revoked one right after a switch, and
+  never reviving a dead one by switching away from it
+- Google One Tap's cooldown: set on Add account, never shortened, never moved
+- the sign-in history: what it records, its cap, and no cookie values in it
+- ChatGPT and Grok: split session tokens, workspaces, scope (the API dashboard
+  stays signed in), following First Chair, its automatic switches, and
+  write-back repair
 - the lock: on, off, wrong passphrase, changed passphrase
 - encrypted export and import, and refusing damaged or hostile backup files
 - following cswap, the reverse switch and its loop guard, a bridge that
@@ -359,12 +416,15 @@ The tests use made-up accounts only. They cover:
 | File | What it does |
 | --- | --- |
 | `background.js` | The service worker: save, switch, lock, backup, follow cswap |
-| `lib/cookies.js` | Read, clear and restore claude.ai cookies |
+| `lib/cookies.js` | Read, clear and restore a site's cookies; Google One Tap's cooldown |
+| `lib/services.js` | Claude, ChatGPT and Grok as data: domains, login cookies, pages |
+| `lib/ui.js` | Shared popup and settings helpers, history sentences |
 | `lib/crypto.js` | PBKDF2 and AES-GCM, WebCrypto only |
 | `lib/storage.js` | Saved accounts and settings |
 | `lib/bridge.js` | The native messaging port to the bridge |
 | `popup.*`, `options.*` | The popup and the settings page |
-| `bridge/` | The cswap bridge and its installers |
+| `bridge/` | The bridge (cswap and First Chair) and its installers |
+| `tools/` | Build, screenshots, store images, promo video |
 
 ## Credits
 
@@ -372,10 +432,14 @@ Lockstep started from Smeagolworms4's
 [Account Switcher for Claude](https://github.com/Smeagolworms4/claude-switch-account)
 (MIT), which worked out how to save and restore claude.ai sessions in an
 extension. Lockstep adds the cswap bridge, the lock, encrypted backups, the
-settings page, automatic saving and expiry detection.
-[cswap](https://github.com/realiti4/claude-swap) is realiti4's.
+settings page, automatic saving and expiry detection, ChatGPT and Grok, and
+the sign-in history. [cswap](https://github.com/realiti4/claude-swap) is
+realiti4's. [First Chair](https://github.com/GrayManSam/firstchair) is the CLI
+side for Codex and Grok Build.
 
 Lockstep is an independent project. It isn't made by or affiliated with
-Anthropic. Claude, Claude Code and Claude in Chrome are Anthropic's products.
+Anthropic, OpenAI or xAI. Claude, Claude Code and Claude in Chrome are
+Anthropic's products; ChatGPT and Codex are OpenAI's; Grok and Grok Build are
+xAI's.
 
 MIT licensed: see [LICENSE](LICENSE).

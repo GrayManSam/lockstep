@@ -150,3 +150,17 @@ test("no cookie value ever reached the console", () => {
   const all = logged.join("\n");
   for (const s of SECRETS) assert.ok(!all.includes(s), `${s} leaked to console`);
 });
+
+test("history entries read as sentences", async () => {
+  const { eventSentence } = await import("../lib/ui.js");
+  assert.equal(
+    eventSentence({ kind: "switch", service: "claude", source: "cli", from: "Work", to: "Old trial", result: "site rejected the saved login" }),
+    "Claude: switched from Work to Old trial (asked by the command line): site rejected the saved login"
+  );
+  assert.equal(
+    eventSentence({ kind: "cli-moved", service: "chatgpt", cli: "Codex", to: "a@example.com", by: "First Chair (automatic)", reason: "work: active over 5h line" }),
+    "Codex moved to a@example.com, by First Chair (automatic): work: active over 5h line"
+  );
+  assert.equal(eventSentence({ kind: "site-ended", service: "grok", account: "G", cause: "expired_overwrite" }), "Grok ended the sign-in of G (expired_overwrite)");
+  assert.equal(eventSentence({ kind: "something-new", service: "claude", x: 1 }), "something-new  service=claude x=1");
+});

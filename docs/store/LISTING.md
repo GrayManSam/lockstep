@@ -160,3 +160,11 @@ Tap prompt from signing in an account by itself.
 
 **Release steps:** merge `multi-service` into `main`, tag `v0.3.0`, then run
 `tools/build.sh` and upload `dist/lockstep-0.3.0-store.zip`.
+
+**0.3.1** replaces it before upload: the same features, plus a readable sign-in
+history and the new store images. Upload `dist/lockstep-0.3.1-store.zip` instead
+of 0.3.0 if 0.3.0 isn't submitted yet. Images: `docs/store/screenshot-1.png` …
+`screenshot-5.png` (1280×800), `promo-small.png` (440×280), `marquee.png`
+(1400×560). Video: `tools/promo-video.sh` builds `dist/lockstep-promo.mp4`; upload
+it to YouTube and paste the link in the store's video field. It's up at
+https://youtu.be/aKrC2ME1pKU (thumbnail: `docs/store/youtube-thumbnail.png`).
