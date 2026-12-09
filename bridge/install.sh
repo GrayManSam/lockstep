@@ -82,16 +82,18 @@ PYTHON="$(command -v python3 || true)"
 [ -n "$PYTHON" ] || { echo "python3 not found" >&2; exit 1; }
 CSWAP="$(command -v cswap || true)"
 [ -n "$CSWAP" ] || echo "warning: cswap is not on PATH; the bridge will look in ~/.local/bin" >&2
+FIRSTCHAIR="$(command -v firstchair || true)"  # optional: the ChatGPT and Grok tabs follow it
 
 mkdir -p "$SHARE"
 install -m 0644 "$SRC_DIR/cswap_bridge.py" "$SHARE/cswap_bridge.py"
 
-# Browsers start hosts with a minimal environment, so pin the interpreter and
-# cswap here. -I keeps Python from importing anything from the working directory.
+# Browsers start hosts with a minimal environment, so pin the interpreter,
+# cswap and First Chair here. -I keeps Python from importing anything from the working directory.
 LAUNCHER="$SHARE/cswap-bridge"
 {
   echo '#!/bin/sh'
   [ -n "$CSWAP" ] && printf 'export CSWAP_BIN=%q\n' "$CSWAP"
+  [ -n "$FIRSTCHAIR" ] && printf 'export FIRSTCHAIR_BIN=%q\n' "$FIRSTCHAIR"
   printf 'exec %q -I %q "$@"\n' "$PYTHON" "$SHARE/cswap_bridge.py"
 } > "$LAUNCHER"
 chmod 0755 "$LAUNCHER"

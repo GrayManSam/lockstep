@@ -279,3 +279,38 @@ body.busy .item, body.busy button { pointer-events: none; opacity: 0.7; }
 
 /* The hidden attribute must win over display: flex/grid set above. */
 [hidden] { display: none !important; }
+
+/* --- service tabs --- */
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+}
+
+.tabs button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.tabs button:hover { color: var(--text); }
+.tabs button[aria-selected="true"] { background: var(--panel-hover); color: var(--text); }
+.tabs button.off { opacity: 0.55; }
+.tabs button .dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  border-radius: 50%;
+  vertical-align: middle;
+}

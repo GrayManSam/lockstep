@@ -1,13 +1,26 @@
-/* Popup: account list, switching, saving, unlock, cswap sync line. */
+/* Popup: one tab per service (Claude, ChatGPT, Grok): account list, switching, saving, unlock, CLI sync line. */
 
-import { cswapNumberFor, initials, sameEmail, send, syncLine } from "./lib/ui.js";
+import { SERVICES, serviceForUrl } from "./lib/services.js";
+import {
+  boxFor,
+  cliLine,
+  cswapNumberFor,
+  initials,
+  liveFor,
+  profileFor,
+  sameEmail,
+  send,
+  syncLine
+} from "./lib/ui.js";
 
 const $ = (id) => document.getElementById(id);
 const listEl = $("list");
 const statusEl = $("status");
+const TAB_KEY = "lockstep_tab";
 
 let view = null;
 let busy = false;
+let current = "claude"; // the service tab on show
 
 function notify(message, ok = false) {
   statusEl.textContent = message || "";
@@ -34,44 +47,120 @@ function subtitle(account) {
   return bits.join(" · ");
 }
 
+const enabled = (v, id) => id === "claude" || Boolean(v.state.services?.[id]?.settings?.enabled);
+
+/** Sends an account action for the tab on show. */
+const act = (type, payload = {}) => send(type, { ...payload, service: current });
+
+function renderTabs(v) {
+  for (const btn of $("tabs").querySelectorAll("button")) {
+    const id = btn.dataset.service;
+    btn.setAttribute("aria-selected", String(id === current));
+    btn.classList.toggle("off", !enabled(v, id));
+    btn.title = enabled(v, id) ? `${SERVICES[id].label} accounts` : `Turn on ${SERVICES[id].label}`;
+  }
+  const svc = SERVICES[current];
+  $("open-claude").title = `Open ${svc.site}`;
+  document.querySelectorAll(".site").forEach((el) => (el.textContent = svc.site));
+}
+
+/** The sync line: cswap for Claude, First Chair for ChatGPT and Grok. */
+function syncFor(v) {
+  if (current === "claude") return syncLine(v);
+  return cliLine(v, current, SERVICES[current]);
+}
+
+/** Is the browser behind the CLI on this tab? Returns the CLI's account or null. */
+function behindCli(v, box, live) {
+  const bridge = v.bridge;
+  if (!bridge?.connected) return null;
+  const cli = current === "claude" ? bridge.cswap : bridge.cli?.[current]?.active;
+  if (!cli?.email) return null;
+  if (current !== "claude" && !v.state.services?.[current]?.settings?.follow) return null;
+  const active = box.accounts.find((a) => a.id === box.activeId);
+  return live.loggedIn && sameEmail(active?.email, cli.email) ? null : cli;
+}
+
 function render(v) {
   view = v;
+  const svc = SERVICES[current];
   const { state, bridge } = v;
+  const on = enabled(v, current);
   const locked = state.lockEnabled && !v.unlocked;
   const filter = $("filter").value.trim().toLowerCase();
+  const box = boxFor(v, current);
+  const live = liveFor(v, current);
+  renderTabs(v);
+  $("unlock-form").hidden = !locked;
 
-  const sync = syncLine(v);
+  // A service not turned on yet: explain and offer the switch, nothing else.
+  $("enable").hidden = on;
+  if (!on) {
+    $("enable-text").textContent =
+      `Lockstep can keep ${svc.label} accounts too. Chrome will ask you to let it read ` +
+      `${svc.domains.join(" and ")} sign-ins. Nothing leaves this computer.`;
+    $("enable-btn").textContent = `Turn on ${svc.label}`;
+  }
+  for (const id of ["sync", "sync-now", "reapply", "save-form", "filter", "empty", "cswap-only", "tip-logout"]) {
+    if (!on) $(id).hidden = true;
+  }
+  document.querySelector("footer").hidden = !on;
+  listEl.hidden = !on;
+  if (!on) return;
+
+  const sync = syncFor(v);
   $("sync").hidden = !sync;
   if (sync) {
     $("sync").textContent = sync.text;
     $("sync").className = `sync ${sync.level}`;
   }
 
-  $("unlock-form").hidden = !locked;
+  // A running session undid a First Chair switch: put the CLI back rather than drag the browser along.
+  const revert = current === "claude" || !bridge?.connected ? null : bridge.cli?.[current]?.reverted;
+  $("reapply").hidden = locked || !revert;
+  if (revert) $("reapply").textContent = `↺ Switch ${svc.cliName} back to ${revert.target}`;
 
-  // Out of step with Claude Code and able to fix it: offer the one-click catch-up.
-  const cs = bridge?.connected ? bridge.cswap : null;
-  const activeAccount = state.accounts.find((a) => a.id === state.activeId);
-  const behind = Boolean(cs?.email) && !(v.loggedIn && sameEmail(activeAccount?.email, cs.email));
-  $("sync-now").hidden = locked || !behind;
-  if (behind && cs) $("sync-now").textContent = `⇄ Sync browser to Claude Code (acct ${cs.number ?? "?"})`;
-  $("filter").hidden = state.accounts.length < 6;
-
-  // A login that no profile matches: offer to save it (end of the Add-account flow).
-  const offerSave = !locked && v.loggedIn && (v.liveUnsaved || v.adding);
-  if (offerSave) {
-    $("save-form").hidden = false;
-    $("save-title").textContent = "New login detected. Save this session as:";
+  // The site didn't say whose session this is (grok.com may not), and the CLI is on
+  // an email no saved account has: let the user say it's this one, once.
+  const cliNow = current === "claude" || !bridge?.connected ? null : bridge.cli?.[current]?.active;
+  const activeNow = box.accounts.find((a) => a.id === box.activeId);
+  const claim =
+    !locked && live.loggedIn && cliNow?.email && activeNow && !activeNow.email &&
+    !box.accounts.some((a) => sameEmail(a.email, cliNow.email))
+      ? cliNow.email
+      : null;
+  $("claim").hidden = !claim;
+  if (claim) {
+    $("claim").textContent = `✓ This ${svc.label} session is ${claim}`;
+    $("claim").dataset.email = claim;
+    $("claim").dataset.id = activeNow.id;
   }
 
-  listEl.replaceChildren();
-  $("empty").hidden = state.accounts.length > 0;
-  const cswapEmails = (bridge?.accounts || []).map((c) => c.email);
+  // Out of step with the CLI and able to fix it: offer the one-click catch-up.
+  const behind = revert || claim ? null : behindCli(v, box, live);
+  $("sync-now").hidden = locked || !behind;
+  if (behind) {
+    $("sync-now").textContent =
+      current === "claude"
+        ? `⇄ Sync browser to Claude Code (acct ${behind.number ?? "?"})`
+        : `⇄ Sync browser to ${svc.cliName} (${behind.email})`;
+  }
+  $("filter").hidden = box.accounts.length < 6;
 
-  for (const account of state.accounts) {
+  // A login that no profile matches: offer to save it (end of the Add-account flow).
+  const adding = v.addingService === current;
+  const offerSave = !locked && live.loggedIn && (live.liveUnsaved || adding);
+  $("save-form").hidden = !offerSave && $("save-form").dataset.open !== "1";
+  if (offerSave) $("save-title").textContent = "New login detected. Save this session as:";
+
+  listEl.replaceChildren();
+  $("empty").hidden = box.accounts.length > 0;
+  const cswapEmails = current === "claude" ? (bridge?.accounts || []).map((c) => c.email) : [];
+
+  for (const account of box.accounts) {
     const hay = `${account.label} ${account.email || ""} ${account.org || ""}`.toLowerCase();
     if (filter && !hay.includes(filter)) continue;
-    const isActive = account.id === state.activeId && v.loggedIn;
+    const isActive = account.id === box.activeId && live.loggedIn;
 
     const li = document.createElement("li");
     li.className = `item${isActive ? " active" : ""}`;
@@ -87,8 +176,16 @@ function render(v) {
     const name = document.createElement("div");
     name.className = "name";
     name.textContent = account.label;
-    const num = cswapNumberFor(account, bridge);
-    if (num != null) name.append(" ", tag(`#${num}`, "num"));
+    if (current === "claude") {
+      const num = cswapNumberFor(account, bridge);
+      if (num != null) name.append(" ", tag(`#${num}`, "num"));
+    } else {
+      const profile = bridge?.connected ? profileFor(account, v, current) : null;
+      if (profile) {
+        const used = profile.usedPercent != null ? ` ${profile.usedPercent}%` : "";
+        name.append(" ", tag(`${profile.profile}${used}`, "num"));
+      }
+    }
     const sub = document.createElement("div");
     sub.className = "sub";
     sub.textContent = subtitle(account);
@@ -105,14 +202,20 @@ function render(v) {
     listEl.append(li);
   }
 
-  // cswap accounts with no browser profile.
-  const missing = (bridge?.connected ? bridge.accounts || [] : []).filter(
-    (c) => c.email && !state.accounts.some((a) => sameEmail(a.email, c.email))
-  );
+  // CLI accounts with no browser profile: cswap's for Claude, First Chair's otherwise.
+  const missing = !bridge?.connected
+    ? []
+    : current === "claude"
+      ? (bridge.accounts || []).map((c) => ({ title: `cswap #${c.number}: ${c.email}`, email: c.email }))
+      : (bridge.cli?.[current]?.profiles || []).map((p) => ({
+          title: `First Chair ${p.profile}: ${p.email || "email unknown"}`,
+          email: p.email
+        }));
+  const unsaved = missing.filter((c) => c.email && !box.accounts.some((a) => sameEmail(a.email, c.email)));
   const missingEl = $("cswap-only");
   missingEl.replaceChildren();
-  missingEl.hidden = !missing.length;
-  for (const c of missing) {
+  missingEl.hidden = !unsaved.length;
+  for (const c of unsaved) {
     const li = document.createElement("li");
     li.className = "item ghosted";
     li.title = "Log in to this account in the browser and save it";
@@ -120,18 +223,18 @@ function render(v) {
     info.className = "info";
     const name = document.createElement("div");
     name.className = "name";
-    name.textContent = `cswap #${c.number}: ${c.email}`;
+    name.textContent = c.title;
     const sub = document.createElement("div");
     sub.className = "sub";
     sub.textContent = "No browser session yet. Click to add it.";
     info.append(name, sub);
     li.append(info);
-    li.addEventListener("click", () => run(() => send("addAccount")));
+    li.addEventListener("click", () => run(() => act("addAccount")));
     missingEl.append(li);
   }
 
-  $("refresh").disabled = locked || !state.activeId || !v.loggedIn;
-  $("show-save").disabled = locked || !v.loggedIn;
+  $("refresh").disabled = locked || !box.activeId || !live.loggedIn;
+  $("show-save").disabled = locked || !live.loggedIn;
   if (v.note) notify(v.note, true);
 }
 
@@ -155,8 +258,68 @@ async function run(action, { closeAfter = false } = {}) {
 
 function doSwitch(account) {
   notify(`Switching to ${account.label}…`, true);
-  run(() => send("switchTo", { id: account.id }), { closeAfter: true });
+  run(() => act("switchTo", { id: account.id }), { closeAfter: true });
 }
+
+/** What to say when the tab opens: signed out, waiting for a login, a sign-in the site ended. */
+function greet(v) {
+  if (!enabled(v, current)) return notify("");
+  const svc = SERVICES[current];
+  const box = boxFor(v, current);
+  const live = liveFor(v, current);
+  const ended = box.accounts.find((a) => a.id === box.activeId && a.needsRelogin);
+  if (ended && !live.loggedIn) {
+    notify(
+      `${ended.label} was signed out on ${svc.site}, which ended its saved sign-in. ` +
+        "Click ⇥ Add account and sign in to it again; next time, switch here instead of logging out."
+    );
+  } else if (v.addingService === current && !live.loggedIn) {
+    notify(`Waiting for you to log in on the ${svc.site} tab. Open this popup again after logging in.`, true);
+  } else if (!live.loggedIn) {
+    notify(
+      box.accounts.length
+        ? `${svc.site} is logged out in this browser. Click an account to restore it.`
+        : `${svc.site} is logged out in this browser. Log in on ${svc.site}, then save the session here.`
+    );
+  } else {
+    notify("");
+  }
+}
+
+function showTab(id) {
+  current = id;
+  $("save-form").dataset.open = "";
+  $("filter").value = "";
+  Promise.resolve()
+    .then(() => chrome.storage.local.set({ [TAB_KEY]: id }))
+    .catch(() => {});
+  if (!view) return;
+  render({ ...view, note: null });
+  greet(view);
+  showLogoutTip(view);
+  // Ask the CLI side for its accounts in the background, then redraw.
+  if (view.bridge?.connected && enabled(view, id)) {
+    send(id === "claude" ? "refreshCswap" : "refreshCli", { service: id })
+      .then((nv) => current === id && render({ ...nv, note: null }))
+      .catch(() => {});
+  }
+}
+
+$("tabs").addEventListener("click", (e) => {
+  const id = e.target.closest("button")?.dataset.service;
+  if (id && id !== current) showTab(id);
+});
+
+// Turning a service on: Chrome's permission prompt must come from this click.
+$("enable-btn").addEventListener("click", () => {
+  const svc = SERVICES[current];
+  run(async () => {
+    const granted = await chrome.permissions.request({ origins: svc.origins });
+    if (!granted) throw new Error(`Chrome did not give Lockstep access to ${svc.site}, so ${svc.label} stays off.`);
+    const next = await send("setSettings", { settings: { services: { [svc.id]: { enabled: true } } } });
+    return { ...next, note: `${svc.label} is on. Log in on ${svc.site}, then save the session here.` };
+  });
+});
 
 $("unlock-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -166,6 +329,7 @@ $("unlock-form").addEventListener("submit", (e) => {
 });
 
 $("show-save").addEventListener("click", () => {
+  $("save-form").dataset.open = "1";
   $("save-form").hidden = false;
   $("save-label").focus();
 });
@@ -174,24 +338,32 @@ $("save-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const label = $("save-label").value.trim();
   run(async () => {
-    const next = await send("addCurrent", { label });
+    const next = await act("addCurrent", { label });
+    $("save-form").dataset.open = "";
     $("save-form").hidden = true;
     $("save-label").value = "";
     return next;
   });
 });
 
-$("refresh").addEventListener("click", () => run(() => send("refreshActive")));
-$("sync-now").addEventListener("click", () => run(() => send("followNow"), { closeAfter: true }));
-$("add-account").addEventListener("click", () => run(() => send("addAccount")));
+$("refresh").addEventListener("click", () => run(() => act("refreshActive")));
+$("sync-now").addEventListener("click", () => run(() => act("followNow"), { closeAfter: true }));
+$("reapply").addEventListener("click", () => run(() => act("reapplyCli")));
+$("claim").addEventListener("click", () =>
+  run(() => act("edit", { id: $("claim").dataset.id, email: $("claim").dataset.email }))
+);
+$("add-account").addEventListener("click", () => run(() => act("addAccount")));
 $("manage").addEventListener("click", () => chrome.runtime.openOptionsPage());
-$("open-claude").addEventListener("click", () => send("openClaude").then(() => window.close()));
+$("open-claude").addEventListener("click", () => act("openSite").then(() => window.close()));
 $("filter").addEventListener("input", () => view && render({ ...view, note: null }));
 
-// Logging out on claude.ai ends the saved copy too. Say it until the user has seen it.
+// Logging out on the site ends the saved copy too. Say it until the user has seen it.
 const TIP_KEY = "lockstep_tip_logout_seen";
 function showLogoutTip(v) {
-  if (!v.state.accounts.length) return;
+  if (!boxFor(v, current).accounts.length || !enabled(v, current)) {
+    $("tip-logout").hidden = true;
+    return;
+  }
   Promise.resolve()
     .then(() => chrome.storage.local.get(TIP_KEY))
     .then((got) => ($("tip-logout").hidden = Boolean(got?.[TIP_KEY])))
@@ -207,7 +379,10 @@ $("tip-logout-ok").addEventListener("click", () => {
 /* The GitHub and store copies have different IDs: let a new, empty copy take the other's accounts. */
 function showOtherCopies(v) {
   $("handed-over").hidden = !v.handedOver;
-  if (v.handedOver || v.state.accounts.length) return;
+  const total =
+    v.state.accounts.length +
+    Object.values(v.state.services || {}).reduce((n, s) => n + (s.accounts?.length || 0), 0);
+  if (v.handedOver || total) return;
   send("otherCopies")
     .then(({ copies }) => {
       const from = copies.find((c) => c.accounts > 0);
@@ -234,28 +409,25 @@ function showUpdate(v) {
   $("update").hidden = false;
 }
 
+/** Open on the site being looked at; else the tab used last; else Claude. */
+async function firstTab(v) {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const here = tab?.url ? serviceForUrl(tab.url) : null;
+    if (here) return here;
+    const saved = (await chrome.storage.local.get(TAB_KEY))?.[TAB_KEY];
+    if (SERVICES[saved] && enabled(v, saved)) return saved;
+  } catch {
+    /* fall through */
+  }
+  return v.tabService || "claude";
+}
+
 send("getState")
-  .then((v) => {
-    render(v);
-    showLogoutTip(v);
+  .then(async (v) => {
+    view = v;
     showOtherCopies(v);
     showUpdate(v);
-    const ended = v.state.accounts.find((a) => a.id === v.state.activeId && a.needsRelogin);
-    if (ended && !v.loggedIn) {
-      notify(
-        `${ended.label} was signed out on claude.ai, which ended its saved sign-in. ` +
-          "Click ⇥ Add account and sign in to it again; next time, switch here instead of logging out."
-      );
-    } else if (v.adding && !v.loggedIn) {
-      notify("Waiting for you to log in on the claude.ai tab. Open this popup again after logging in.", true);
-    } else if (!v.loggedIn) {
-      notify(
-        v.state.accounts.length
-          ? "claude.ai is logged out in this browser. Click an account to restore it."
-          : "claude.ai is logged out in this browser. Log in on claude.ai, then save the session here."
-      );
-    }
-    // Ask cswap for its account list in the background, then redraw.
-    if (v.bridge?.connected) send("refreshCswap").then((nv) => render({ ...nv, note: null })).catch(() => {});
+    showTab(await firstTab(v));
   })
   .catch((err) => notify(err.message));

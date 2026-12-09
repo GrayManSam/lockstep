@@ -88,6 +88,11 @@ export function makeChrome() {
           .filter((c) => !name || c.name === name)
           .map((c) => structuredClone(c));
       },
+      async get({ url, name }) {
+        const host = new URL(url).hostname;
+        const c = [...jar.values()].find((x) => x.name === name && x.domain.replace(/^\./, "") === host);
+        return c ? structuredClone(c) : null;
+      },
       async set(d) {
         if (d.expirationDate && d.expirationDate < Date.now() / 1000) return null;
         if (d.sameSite === "no_restriction" && !d.secure) throw new Error("bad samesite");
@@ -156,7 +161,20 @@ export function makeChrome() {
       }
     },
 
-    commands: { onCommand: { addListener: (fn) => events.onCommand.push(fn) } }
+    commands: { onCommand: { addListener: (fn) => events.onCommand.push(fn) } },
+
+    /** Optional site access: chrome._grant(origins) stands in for the user saying yes. */
+    _granted: new Set(),
+    _grant(origins) {
+      origins.forEach((o) => chrome._granted.add(o));
+    },
+    permissions: {
+      async contains({ origins = [] }) {
+        return origins.every((o) => chrome._granted.has(o));
+      },
+      onRemoved: { addListener: (fn) => (events.onPermissionRemoved = fn) },
+      onAdded: { addListener: (fn) => (events.onPermissionAdded = fn) }
+    }
   };
   return chrome;
 }

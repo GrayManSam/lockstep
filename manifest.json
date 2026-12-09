@@ -1,16 +1,20 @@
 {
   "manifest_version": 3,
-  "name": "Lockstep: account switcher for Claude",
-  "version": "0.2.0",
-  "description": "Switch claude.ai accounts in one click, and keep the browser on the account cswap gives Claude Code.",
+  "name": "Lockstep: account switcher for Claude, ChatGPT and Grok",
+  "version": "0.3.0",
+  "description": "Switch Claude, ChatGPT and Grok accounts in one click, and keep the browser on the account your CLI uses (cswap, First Chair).",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuaC3c/iQbvrUHAz3RmkuCaw+OMr6XEkD/NB9qWo+vheLzntZFRfC8riZzQnE7BfYBag04b2k4gRlZhcAeqPfmg61c7HjiSN+mScsaFKI7dvfQtd8oH9usuuVFERajUapBf3Wgw+Ng9CEvA9WtY/awjcafQVYE2dp882xihLIb7RhzmO9xYxYvIKg7OW5bOKU9CQQ1G3V3/U6d1Q3PiqLs28/4y9fZE86bpLWIeFD713mM2tbt0iTUW9XUcz5UP43zvSPeURsZ0xtc3RQxgZ2i+pe1slZAOePIwfZ/3tSi2ldvhvUX4dYyZLiMZ66QLcB4FoKoVmnXBQgru5r9cg76QIDAQAB",
   "minimum_chrome_version": "116",
   "permissions": ["cookies", "storage", "tabs", "nativeMessaging", "management"],
   "host_permissions": ["https://claude.ai/*", "https://*.claude.ai/*", "https://*.anthropic.com/*"],
+  "optional_host_permissions": [
+    "https://chatgpt.com/*", "https://*.chatgpt.com/*", "https://*.openai.com/*",
+    "https://grok.com/*", "https://*.grok.com/*", "https://x.ai/*", "https://*.x.ai/*"
+  ],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Lockstep: switch Claude account",
+    "default_title": "Lockstep: switch accounts",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
@@ -22,7 +26,7 @@
   "commands": {
     "next-account": {
       "suggested_key": { "default": "Alt+Shift+C" },
-      "description": "Switch to the next saved account"
+      "description": "Switch to the next saved account of the site you are on"
     }
   },
   "icons": {

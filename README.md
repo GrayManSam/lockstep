@@ -15,6 +15,10 @@ Code between accounts, Lockstep follows it. When cswap switches, the browser
 switches to the same account and Claude in Chrome restarts on it, so Claude
 Code's browser tools keep working.
 
+It does the same for **ChatGPT** and **Grok**, each in its own tab. There,
+[First Chair](https://github.com/GrayManSam/firstchair) is the CLI side.
+When Codex or Grok Build moves to another account, the browser moves with it.
+
 Everything stays on your computer. There's no server, no sign-up and no
 remote code.
 
@@ -22,7 +26,7 @@ remote code.
   <img src="docs/assets/popup.png" alt="The Lockstep popup: Claude Code and the browser both on account 3, a list of saved accounts with their cswap numbers, one flagged as needing a new login, and a cswap account with no browser session yet" width="360">
 </p>
 
-> Early software (`0.1.0`). Tested on Brave for Linux with Claude in Chrome
+> Early software (`0.3.0`; ChatGPT and Grok are new in 0.3). Tested on Brave for Linux with Claude in Chrome
 > 1.0.110 and cswap 1.2.0. Chrome, Chromium and macOS should work the same
 > way but haven't been tested yet. The Windows installer is untested.
 
@@ -33,6 +37,7 @@ remote code.
 - [Add your accounts](#add-your-accounts)
 - [Switch accounts](#switch-accounts)
 - [Follow cswap](#follow-cswap)
+- [ChatGPT and Grok](#chatgpt-and-grok)
 - [Lock and backups](#lock-and-backups)
 - [Safety and privacy](#safety-and-privacy)
 - [Troubleshooting](#troubleshooting)
@@ -192,6 +197,71 @@ restarted, and Claude Code's browser tools reconnected by themselves. No
 - Switching in the browser doesn't move Claude Code unless you turn on the
   reverse setting above.
 
+## ChatGPT and Grok
+
+Click **ChatGPT** or **Grok** at the top of the popup, then **Turn on**.
+Chrome asks you to let Lockstep read that site's sign-ins:
+
+- ChatGPT: chatgpt.com and openai.com. A switch moves only ChatGPT and its
+  login page (auth.openai.com). The API dashboard (platform.openai.com) and the
+  admin console stay signed in as they were, unless you turn on **Also switch
+  the OpenAI API dashboard and admin console** in ⚙.
+- Grok: grok.com and x.ai. One Grok account covers Grok chat and Grok Build on
+  the web. The x.ai sign-in is shared across x.ai, so console.x.ai follows a
+  Grok switch too.
+
+Until you turn one on, Lockstep asks for nothing beyond Claude's sites.
+Turning it off in ⚙ hands the site access back and keeps the saved accounts.
+
+<p align="center">
+  <img src="docs/assets/popup-chatgpt.png" alt="The ChatGPT tab: Codex and the browser on the same account, saved accounts with their First Chair login and how much of its limit is used, and a First Chair login with no browser session yet" width="360">
+</p>
+
+Saving, switching, Add account, the lock and backups work the same as for
+Claude. Each service keeps its own list. The popup opens on the tab for the
+site you're looking at, and **Alt+Shift+C** cycles that site's accounts.
+
+**Following the CLI.** With the bridge installed (the same `bridge/install.sh`),
+Lockstep reads two things:
+
+- The default sign-in of Codex (`~/.codex`) and Grok Build (`~/.grok`). When a
+  terminal signs that CLI in to another account, the browser follows within a
+  few seconds. Following is on by default, as it is for Claude.
+- [First Chair](https://github.com/GrayManSam/firstchair)'s named logins
+  (`firstchair auth login codex work`). Each saved browser account shows its
+  First Chair login and how much of its limit is used. A First Chair login with
+  no browser session yet is listed with **click to add it**.
+
+**Switching the CLI.** `firstchair auth use codex work` makes the `work` login
+the default sign-in, the way `cswap switch` does for Claude Code. It first
+saves the login it replaces back to that login's own profile, because Codex
+renews its tokens as it runs. The browser follows. To go the other way, turn
+on **Also run `firstchair auth use`** for that service in ⚙. Then a click in
+the popup moves the CLI too.
+
+**Limits.**
+
+- A terminal that runs a First Chair login directly (`CODEX_HOME=<its folder>
+  codex`) doesn't change the default sign-in, so the browser can't see it.
+  This is the same as `cswap run N`. Use `firstchair auth use` instead.
+- A Codex or Grok terminal that is already open keeps the account it started
+  with until you restart it. Switching still works while it's open: First Chair
+  switches, names the terminals left on the old login, and records them. If one
+  of them later writes its old login back when it renews it, Lockstep switches
+  back on its own and says so in the popup. If it writes it back again within
+  five minutes, Lockstep stops and asks you to restart that terminal; it waits
+  until you pick an account or press **Switch back**. The bridge also has First
+  Chair save each new login into its profile as soon as it changes, so a
+  write-back never costs the other account its newest token. Signing back in
+  yourself after those terminals have closed is left alone.
+- One email can be in several ChatGPT workspaces, and Codex signs in to one of
+  them. Lockstep matches First Chair profiles by email and workspace, so give
+  each workspace its own profile (`firstchair auth login codex hello-county`,
+  `hello-personal`).
+- Grok's site doesn't always say which email is signed in. If it doesn't, name
+  the account when you save it. Lockstep recognises it by its session after
+  that. Following needs the email, so set it in ⚙ → Accounts.
+
 ## Lock and backups
 
 **The passphrase lock** encrypts every saved session:
@@ -246,7 +316,8 @@ The full policy is in [PRIVACY.md](PRIVACY.md).
 | "cswap bridge not connected" | Run `bridge/install.sh`, then reload the extension. If it still fails, the error after the colon says why (for example, the host isn't registered for this browser) |
 | "The bridge runs, but it cannot find cswap" | Install cswap, or run the installer again from a shell where `cswap` is on your PATH |
 | Claude Code's browser tools say "not connected" | Look at the badge. 🔒: unlock Lockstep. ≠: click **Sync browser to Claude Code**. If the popup's sync line shows ✓ and it's still not connected, run `/chrome` in Claude Code and choose Reconnect. If that fails too, open Claude in Chrome's settings, check its account (bottom left) matches Claude Code's, sign out and back in, then restart Claude Code (`claude --resume` keeps the conversation). Claude in Chrome has its own sign-in, which Lockstep doesn't change |
-| An account shows **needs re-login** | Its session expired or was logged out. Click **Add account**, log in to it again, and it's saved over the old copy |
+| An account shows **needs re-login** | The site no longer accepts its saved session: it was logged out (Log out, a password change, "log out of all devices"), or it went unused past the site's limit. Lockstep asks the site right after each switch, so a session that died while it sat saved is marked at once. It stays marked until you log in to it again: switching away doesn't save the dead copy over it. Click **Add account**, log in to it again, and it's saved over the old copy. The options page's **Sign-in history** shows when and how each sign-in ended |
+| **Add account** signed in the wrong Google account by itself | Google's One Tap prompt did it. Lockstep 0.3 keeps One Tap hidden on the sign-in pages (it sets Google's own `g_state` cookie), so reload the extension and try again. **Continue with Google** still works. Remove the wrong account with its ✕ |
 | "No claude.ai session in this browser" | claude.ai is logged out in this browser. A tab can still *look* logged in until it reloads. Click an account to restore it |
 | "Locked" | Enter your passphrase. The key is forgotten when the browser closes or the extension reloads |
 
@@ -265,7 +336,7 @@ Plain Manifest V3 and vanilla JavaScript: there is no build step. Load the
 folder unpacked and reload it after a change.
 
 ```sh
-node --test tests/extension.test.mjs     # the service worker against a fake chrome.* API
+node --test tests/*.test.mjs            # the service worker against a fake chrome.* API
 python3 -m unittest discover -s tests    # the bridge against a fake cswap
 node tools/screenshots.mjs               # README screenshots, made-up accounts only
 tools/build.sh                           # tests, then dist/lockstep-<version>.zip

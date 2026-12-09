@@ -5,7 +5,7 @@
  *
  *   node tools/screenshots.mjs [path-to-chromium]
  *
- * Writes docs/assets/popup.png, docs/assets/popup-locked.png, docs/assets/options.png.
+ * Writes docs/assets/popup.png, popup-locked.png, popup-chatgpt.png, popup-grok.png, options.png.
  */
 
 import { execFile, execFileSync } from "node:child_process";
@@ -41,6 +41,20 @@ const cswapAccounts = people
   .map(([, email, number]) => ({ number, email, orgUuid: null, orgName: null, disabled: false }))
   .concat([{ number: 7, email: "nina@example.com", orgUuid: null, orgName: null, disabled: false }]);
 
+const gptAccounts = [
+  ["Work", "ada.work@example.com", "#5fa87c"],
+  ["Personal", "ada@example.org", "#6a9fb5"],
+  ["Team trial", "team@example.net", "#c9a227"]
+].map(([label, email, color], i) => ({
+  id: `g${i}`,
+  label,
+  email,
+  name: label,
+  color,
+  savedAt: Date.UTC(2026, 11, 7 - i),
+  needsRelogin: false
+}));
+
 function view({ locked = false } = {}) {
   return {
     state: {
@@ -54,8 +68,17 @@ function view({ locked = false } = {}) {
         cicExtensionId: "fcoeoabgfenejglbffodgkkbkcdhcgfn",
         reverseSync: false
       },
-      accounts
+      accounts,
+      services: {
+        chatgpt: {
+          activeId: "g0",
+          accounts: gptAccounts,
+          settings: { enabled: true, follow: true, exclude: ["cf_clearance", "__cf_bm", "_cfuvid"] }
+        },
+        grok: { activeId: null, accounts: [], settings: { enabled: false, follow: false, exclude: ["cf_clearance", "__cf_bm", "_cfuvid"] } }
+      }
     },
+    live: { claude: { loggedIn: true, liveUnsaved: false }, chatgpt: { loggedIn: true, liveUnsaved: false } },
     loggedIn: true,
     liveUnsaved: false,
     unlocked: !locked,
@@ -64,13 +87,26 @@ function view({ locked = false } = {}) {
       connected: true,
       hostVersion: "0.1.0",
       cswap: { number: 3, email: "ada.work@example.com" },
+      cli: {
+        chatgpt: {
+          found: true,
+          active: { email: "ada.work@example.com" },
+          profiles: [
+            { profile: "work", email: "ada.work@example.com", usedPercent: 38, status: "ready" },
+            { profile: "home", email: "ada@example.org", usedPercent: 4, status: "ready" },
+            { profile: "spare", email: "spare@example.com", usedPercent: null, status: null }
+          ]
+        }
+      },
       accounts: cswapAccounts,
       lastFollow: { label: "Work", note: "Switched to Work. Restarted Claude in Chrome." }
     }
   };
 }
 
-function stub(locked) {
+function stub(variant) {
+  const locked = variant === "-locked";
+  const tab = { "-chatgpt": "chatgpt", "-grok": "grok" }[variant] || "claude";
   return `<script>
     const VIEW = ${JSON.stringify(view({ locked }))};
     window.chrome = {
@@ -81,19 +117,22 @@ function stub(locked) {
       },
       storage: {
         session: { onChanged: { addListener() {} } },
-        local: { get: async () => ({}), set: async () => {} } // the log-out tip shows, as on a first run
-      }
+        // The log-out tip shows, as on a first run; the tab is the one being shot.
+        local: { get: async (k) => (k === "lockstep_tab" ? { lockstep_tab: "${tab}" } : {}), set: async () => {} }
+      },
+      tabs: { query: async () => ${JSON.stringify(variant === "-grok" ? [{ url: "https://grok.com/" }] : [])} },
+      permissions: { request: async () => false }
     };
   </script>`;
 }
 
 const server = createServer((req, res) => {
   const url = new URL(req.url, "http://x");
-  const shot = url.pathname.match(/^\/shot\/(popup|options)(-locked)?\.html$/);
+  const shot = url.pathname.match(/^\/shot\/(popup|options)(-locked|-chatgpt|-grok)?\.html$/);
   if (shot) {
     const html = readFileSync(join(ROOT, `${shot[1]}.html`), "utf8").replace(
       "<head>",
-      `<head><base href="/">${stub(Boolean(shot[2]))}<style>html{background:#1f1e1d}</style>`
+      `<head><base href="/">${stub(shot[2] || "")}<style>html{background:#1f1e1d}</style>`
     );
     res.writeHead(200, { "content-type": "text/html" });
     return res.end(html);
@@ -128,7 +167,9 @@ server.listen(0, "127.0.0.1", async () => {
   const shots = [
     ["popup.html", "popup.png", "360,600"],
     ["popup-locked.html", "popup-locked.png", "360,330"],
-    ["options.html", "options.png", "860,1500"]
+    ["popup-chatgpt.html", "popup-chatgpt.png", "360,520"],
+    ["popup-grok.html", "popup-grok.png", "360,260"],
+    ["options.html", "options.png", "860,2250"]
   ];
   for (const [page, file, size] of shots) {
     await run(

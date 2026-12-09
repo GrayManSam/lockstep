@@ -1,4 +1,4 @@
-/* End-to-end tests of background.js against the fake chrome APIs. Run: node --test tests/ */
+/* End-to-end tests of background.js against the fake chrome APIs. Run: node --test tests/*.test.mjs */
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -80,6 +80,9 @@ test("Add account keeps A, clears the jar (not Cloudflare), opens login", async 
   assert.equal(live("cf_clearance"), "CF-SECRET");
   assert.equal(v.state.activeId, null);
   assert.equal(chrome._calls.tabsUpdated.at(-1).url, "https://claude.ai/login");
+  const gState = [...chrome._jar.values()].find((c) => c.name === "g_state");
+  assert.ok(gState && gState.domain === "claude.ai" && !gState.httpOnly, "One Tap cooldown set on claude.ai");
+  assert.ok(JSON.parse(gState.value).i_p > Date.now() + 86400_000, "Google's prompt stays hidden");
 
   login("B", "SECRET-B1");
   const after = await message(chrome, "getState");
@@ -90,6 +93,16 @@ test("Add account keeps A, clears the jar (not Cloudflare), opens login", async 
   assert.equal(saved.adding, false);
   ids.B = saved.state.accounts.find((a) => a.email === PEOPLE.B.email).id;
   assert.equal(saved.state.accounts.find((a) => a.id === ids.B).label, PEOPLE.B.name);
+});
+
+test("Google's One Tap cooldown stays with the browser: never saved, cleared or restored", async () => {
+  const before = live("g_state");
+  assert.ok(before);
+  assert.ok(!stored().includes("i_p"), "g_state is not in any saved profile");
+  await message(chrome, "switchTo", { id: ids.A });
+  const after = JSON.parse(live("g_state"));
+  assert.ok(after.i_p >= JSON.parse(before).i_p, "a switch keeps (or extends) the cooldown");
+  await message(chrome, "switchTo", { id: ids.B });
 });
 
 test("switch restores every attribute and keeps a rotated sessionKey", async () => {
@@ -124,15 +137,30 @@ test("a manual login to another account is never written into the active profile
   assert.equal(live("sessionKey"), "SECRET-B2");
 });
 
-test("expired profile is flagged", async () => {
+test("a saved expiry date in the past doesn't end a sign-in: claude.ai decides", async () => {
   const state = chrome.storage.local.data.cmc_state;
   const a = state.accounts.find((x) => x.id === ids.A);
   const saved = structuredClone(a.cookies);
   a.cookies = a.cookies.map((c) => (c.name === "sessionKey" ? { ...c, expirationDate: 1000 } : c));
-  const v = await message(chrome, "switchTo", { id: ids.A });
+  let v = await message(chrome, "switchTo", { id: ids.A });
+  assert.equal(live("sessionKey"), "SECRET-A2", "restored with a grace period, not dropped by the browser");
+  const restored = [...chrome._jar.values()].find((c) => c.name === "sessionKey");
+  assert.ok(restored.expirationDate > Date.now() / 1000 + 6 * 86400);
+  assert.equal(v.state.accounts.find((x) => x.id === ids.A).needsRelogin, false);
+  assert.doesNotMatch(v.note, /expired/);
+
+  // claude.ai really has ended it: it deletes the cookie, and only then is it flagged.
+  const cookie = structuredClone(restored);
+  for (const [k, c] of chrome._jar) if (c.name === "sessionKey") chrome._jar.delete(k);
+  chrome._events.onCookie.forEach((fn) => fn({ cookie, removed: true, cause: "expired_overwrite" }));
+  await new Promise((r) => setTimeout(r, 650));
+  v = await message(chrome, "getState");
   assert.equal(v.state.accounts.find((x) => x.id === ids.A).needsRelogin, true);
-  assert.match(v.note, /expired/);
-  chrome.storage.local.data.cmc_state.accounts.find((x) => x.id === ids.A).cookies = saved;
+
+  const fixed = chrome.storage.local.data.cmc_state.accounts.find((x) => x.id === ids.A);
+  fixed.cookies = saved;
+  fixed.needsRelogin = false;
+  delete fixed.endedAt;
   await message(chrome, "switchTo", { id: ids.A });
   assert.equal(live("sessionKey"), "SECRET-A2");
 });
@@ -459,6 +487,77 @@ test("logging out on claude.ai flags the saved sign-in at once; Lockstep's own s
   await message(chrome, "switchTo", { id: ids.B });
 });
 
+// Wait for the renewal saver (3 s settle) and anything queued behind it.
+const afterRenewal = async () => {
+  await new Promise((r) => setTimeout(r, 3300));
+  await message(chrome, "getState");
+};
+
+test("a session claude.ai renews is saved at once, so switching back later still works", async () => {
+  await message(chrome, "switchTo", { id: ids.A });
+  const before = live("sessionKey");
+  chrome._setLive("sessionKey", "SECRET-A4"); // claude.ai renews A's session; the old value stops working
+  await afterRenewal();
+  // The browser loses it without going through Lockstep (closed, cookies cleared):
+  // no snapshot on leaving can save it now, so only the immediate save keeps A alive.
+  for (const [k, c] of chrome._jar) if (c.name === "sessionKey") chrome._jar.delete(k);
+  await message(chrome, "switchTo", { id: ids.B });
+  await message(chrome, "switchTo", { id: ids.A });
+  assert.notEqual(before, "SECRET-A4");
+  assert.equal(live("sessionKey"), "SECRET-A4");
+  const a = (await message(chrome, "getState")).state.accounts.find((x) => x.id === ids.A);
+  assert.equal(a.needsRelogin, false);
+});
+
+test("changing organization inside claude.ai doesn't stop the renewed session being saved", async () => {
+  await message(chrome, "switchTo", { id: ids.A });
+  chrome._setLive("lastActiveOrg", "org-zzzz", ".claude.ai", { httpOnly: false }); // A's other org
+  chrome._setLive("sessionKey", "SECRET-A5"); // renewed
+  await message(chrome, "switchTo", { id: ids.B }); // leaving at once: the snapshot on leave must take it
+  await message(chrome, "switchTo", { id: ids.A });
+  assert.equal(live("sessionKey"), "SECRET-A5");
+  assert.equal(live("lastActiveOrg"), "org-zzzz");
+  chrome._setLive("lastActiveOrg", PEOPLE.A.org, ".claude.ai", { httpOnly: false });
+  await afterRenewal();
+});
+
+test("a renewal that lands after a switch goes back to its own account, and the browser keeps the new one", async () => {
+  await message(chrome, "switchTo", { id: ids.A });
+  await message(chrome, "switchTo", { id: ids.B });
+  const bKey = live("sessionKey");
+  // A reply to a tab still loading as A sets A's renewed sessionKey over B's.
+  chrome._setLive("sessionKey", "SECRET-A6");
+  await afterRenewal();
+  assert.equal(live("sessionKey"), bKey, "B's own session is back");
+  const v = await message(chrome, "getState");
+  assert.equal(v.state.activeId, ids.B);
+  await message(chrome, "switchTo", { id: ids.A });
+  assert.equal(live("sessionKey"), "SECRET-A6", "A kept its renewal");
+  await message(chrome, "switchTo", { id: ids.B });
+  assert.equal(live("sessionKey"), bKey, "B was never overwritten with A's key");
+});
+
+test("cswap moving several times in a row switches the browser once, to where it settles", async () => {
+  chrome._nativeAvailable = true;
+  await message(chrome, "setSettings", { settings: { bridgeEnabled: false, reverseSync: false } });
+  await message(chrome, "setSettings", { settings: { bridgeEnabled: true, followCswap: true } });
+  const port = chrome._port();
+  port._emit({ type: "hello", version: "0.1.0", cswapFound: true });
+  await message(chrome, "switchTo", { id: ids.B });
+  port._emit({ type: "active", number: 9, email: PEOPLE.B.email, orgUuid: PEOPLE.B.org });
+  await new Promise((r) => setTimeout(r, 50));
+  await message(chrome, "getState");
+  const restores = () => logged.filter((line) => line.includes("[Lockstep] restored")).length;
+  const before = restores();
+  port._emit({ type: "active", number: 5, email: PEOPLE.A.email, orgUuid: PEOPLE.A.org });
+  port._emit({ type: "active", number: 9, email: PEOPLE.B.email, orgUuid: PEOPLE.B.org });
+  port._emit({ type: "active", number: 5, email: PEOPLE.A.email, orgUuid: PEOPLE.A.org });
+  await new Promise((r) => setTimeout(r, 100));
+  await message(chrome, "getState");
+  assert.equal(restores() - before, 1, "one switch, not three");
+  assert.equal((await message(chrome, "getState")).state.activeId, ids.A);
+});
+
 const GITHUB_ID = "gnchncfdfflcghlhhccjdlgjkmjfgcba";
 
 test("only another Lockstep copy may ask for the saved accounts", async () => {
@@ -503,7 +602,7 @@ test("a new copy takes the other copy's accounts, lock included, and the old one
   await assert.rejects(message(chrome, "switchTo", { id: ids.A }), (e) => e.locked, "locked until the same passphrase");
   await message(chrome, "unlock", { passphrase: "handover pass 1" });
   await message(chrome, "switchTo", { id: ids.A });
-  assert.equal(live("sessionKey"), "SECRET-A3");
+  assert.equal(live("sessionKey"), "SECRET-A6", "A's latest renewal came along");
   await assert.rejects(message(chrome, "takeOver"), /already has saved accounts/);
 
   chrome._otherCopy = null;
