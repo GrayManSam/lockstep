@@ -100,12 +100,43 @@ the GitHub copy can hand accounts to each other and the bridge answers both.
 
 - Name: `Lockstep: account switcher for Claude, ChatGPT and Grok`
 - Summary: `Switch Claude, ChatGPT and Grok accounts in one click, and keep the browser on the account your CLI uses (cswap, First Chair).`
-- Description: add a paragraph after the first one:
+- Description: replace it with this (plain text; the store shows line breaks as written):
 
-  > Also for ChatGPT and Grok. Each has its own tab and stays off until you turn
-  > it on, which asks Chrome for that site only. Following works the same way
-  > there: when Codex or Grok Build signs in to another account (by hand or
-  > with First Chair), the browser follows.
+```
+Lockstep switches claude.ai, ChatGPT and Grok between your accounts in one click, with no logging out, no email codes and no waiting.
+
+Save each account once: click Add account, sign in as usual, and Lockstep keeps a copy of that sign-in. After that, pick an account from the toolbar and the site reloads on it. Alt+Shift+C moves to the next account of the site you are on.
+
+ChatGPT and Grok each have their own tab and stay off until you turn them on, which asks Chrome for that site only. If you only use Claude, Lockstep never asks for more.
+
+Made for Claude Code, Codex and Grok Build users
+Claude Code's browser tools go through the Claude in Chrome extension, which only works when the browser is on the same account as Claude Code. If you move Claude Code between accounts with cswap (claude-swap), Lockstep can follow it: with the optional local bridge installed, the browser switches to whichever account cswap makes active, then restarts Claude in Chrome so it picks up the change. The ChatGPT and Grok tabs follow Codex and Grok Build the same way, including switches made by First Chair. The badge shows when the browser and the command line are on different accounts, and one click brings them back together.
+
+Knows when a sign-in has ended
+Right after each switch, Lockstep checks with the site that the saved sign-in still works. If the site has ended it (Log out, a password change, "log out of all devices"), the account is marked "needs re-login" at once and stays marked until you sign in to it again. The options page keeps a sign-in history (switches, who asked for them, and when a site ended a sign-in) so you can see what happened.
+
+No surprise sign-ins
+While you add an account, Google's One Tap prompt is kept off the sign-in page, so it can't sign in your browser's Google account by itself before you choose the one you meant. Continue with Google still works.
+
+Private by design
+- Saved sign-ins stay on your computer. Nothing is sent to us or anyone else: there is no server, no analytics and no account.
+- An optional passphrase lock encrypts every saved sign-in (AES-GCM, PBKDF2 with 600,000 iterations).
+- Backups are always encrypted with a passphrase you choose.
+- Cookie values are never logged, and the sign-in history holds only names, times and causes.
+
+Good to know
+- Switch accounts in Lockstep instead of clicking Log out on the site. Logging out ends that sign-in on the site's side, so the copy Lockstep saved stops working too; Lockstep warns you and shows a ! badge if it happens.
+- The bridge is optional and installs separately from GitHub. Without it, Lockstep is a one-click account switcher.
+
+Lockstep is open source (MIT): https://github.com/GrayManSam/lockstep
+It is an independent project, not made by or affiliated with Anthropic, OpenAI or xAI.
+```
+
+- Single purpose: replace it with this:
+
+```
+Switch the browser between the user's saved accounts on claude.ai, and optionally on ChatGPT and Grok, optionally following the account that the user's command-line tools (cswap, First Chair) have active.
+```
 
 - Screenshots: add `docs/assets/popup-chatgpt.png` (padded to 1280×800 with
   `tools/store-images.py`).
