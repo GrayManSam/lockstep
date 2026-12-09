@@ -394,3 +394,28 @@ send("getState")
     if (v.bridge?.connected) send("refreshCswap").then((nv) => render({ ...nv, note: null }));
   })
   .catch((err) => notify(err.message));
+
+/* ------------------------------------------------------ sign-in history --- */
+
+function eventLine(e) {
+  const when = new Date(e.t).toLocaleString();
+  const rest = Object.entries(e)
+    .filter(([k, v]) => k !== "t" && k !== "kind" && v !== null && v !== undefined)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(" ");
+  return `${when}  ${e.kind}${rest ? "  " + rest : ""}`;
+}
+
+let eventText = "";
+async function showEvents(type = "events") {
+  const res = await send(type).catch(() => ({ events: [] }));
+  eventText = (res.events || []).slice().reverse().map(eventLine).join("\n");
+  $("events").textContent = eventText || "Nothing yet.";
+}
+$("events-refresh").addEventListener("click", () => showEvents());
+$("events-clear").addEventListener("click", () => showEvents("clearEvents"));
+$("events-copy").addEventListener("click", async () => {
+  await navigator.clipboard.writeText(eventText).catch(() => {});
+  notify("Copied.", true);
+});
+showEvents();

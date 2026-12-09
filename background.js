@@ -19,6 +19,7 @@ import {
   liveWorkspace,
   logCookieNames,
   makeExcluder,
+  quietGooglePrompt,
   readCookies,
   sessionHashOf,
   workspaceOf,
@@ -101,6 +102,16 @@ function exclusive(fn) {
 
 /* ------------------------------------------------------------- identity --- */
 
+/** claude.ai's bootstrap with "account": null: nobody is signed in. */
+function accountIsNull(text) {
+  try {
+    const body = JSON.parse(text);
+    return Boolean(body) && typeof body === "object" && "account" in body && body.account === null;
+  } catch {
+    return false;
+  }
+}
+
 /** Asks claude.ai who the current cookies belong to (upstream's probe). */
 async function probeClaude() {
   // /api/auth/current_account (upstream's first choice) returned 404 on 2026-12-07.
@@ -108,12 +119,19 @@ async function probeClaude() {
     "https://claude.ai/api/bootstrap",
     "https://claude.ai/api/organizations"
   ];
-  const found = { email: null, name: null, org: null };
+  // signedOut: claude.ai answered and said nobody is signed in ("account": null),
+  // so the sessionKey in the jar is dead. A Cloudflare challenge (403 HTML) or a
+  // network error is not that answer, and leaves it false.
+  const found = { email: null, name: null, org: null, signedOut: false };
   for (const url of endpoints) {
     try {
       const res = await fetch(url, { credentials: "include" });
       if (!res.ok) continue;
       const text = await res.text();
+      if (url.endsWith("/api/bootstrap") && accountIsNull(text)) {
+        found.signedOut = true;
+        break;
+      }
       found.email ||= text.match(/"email_address"\s*:\s*"([^"]+)"/)?.[1] || null;
       found.name ||=
         text.match(/"full_name"\s*:\s*"([^"]+)"/)?.[1] ||
@@ -134,11 +152,16 @@ async function probeClaude() {
  * fields we show and let the rest go out of scope unstored.
  */
 async function probeChatgpt() {
-  const found = { email: null, name: null, org: null, workspace: null };
+  const found = { email: null, name: null, org: null, workspace: null, signedOut: false };
   try {
     const res = await fetch("https://chatgpt.com/api/auth/session", { credentials: "include" });
     if (res.ok) {
       const body = JSON.parse(await res.text()) || {};
+      // NextAuth answers a bare {} when no one is signed in.
+      if (body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length === 0) {
+        found.signedOut = true;
+        return found;
+      }
       const user = body.user || {};
       found.email = str(user.email);
       found.name = str(user.name);
@@ -157,10 +180,13 @@ async function probeChatgpt() {
 
 /** grok.com: the signed-in user's own record. */
 async function probeGrok() {
-  const found = { email: null, name: null, org: null };
+  const found = { email: null, name: null, org: null, signedOut: false };
+  let sentToSignIn = false;
   for (const url of GROK_IDENTITY_URLS) {
     try {
       const res = await fetch(url, { credentials: "include" });
+      // accounts.x.ai sends a signed-out request to its sign-in page.
+      if (res.redirected && SERVICES.grok.signedOutPage.test(res.url || "")) sentToSignIn = true;
       if (!res.ok) continue;
       const text = await res.text();
       found.email ||= text.match(/"email"\s*:\s*"([^"@\s]+@[^"\s]+)"/)?.[1] || null;
@@ -174,6 +200,8 @@ async function probeGrok() {
       /* try the next one */
     }
   }
+  // Only when no endpoint named a user: grok.com's own one can be down (503).
+  found.signedOut = !found.email && sentToSignIn;
   if (!found.name && found.email) found.name = found.email.split("@")[0];
   return found;
 }
@@ -181,6 +209,27 @@ const GROK_IDENTITY_URLS = ["https://grok.com/rest/auth/get-user", "https://acco
 
 const PROBES = { claude: probeClaude, chatgpt: probeChatgpt, grok: probeGrok };
 const probeIdentity = (id) => PROBES[id]();
+
+/* ------------------------------------------------------------ event log --- */
+
+// What happened to sign-ins, kept so "why was I signed out?" has an answer:
+// switches (and who asked), sites ending a sign-in (and Chrome's cause), Add
+// account, restored logins the site rejected. Labels and causes only: never a
+// cookie value. The newest EVENT_MAX are kept, in this browser only.
+const EVENTS_KEY = "lockstep_events";
+const EVENT_MAX = 300;
+let eventChain = Promise.resolve();
+function logEvent(kind, fields = {}) {
+  const entry = { t: Date.now(), kind, ...fields };
+  eventChain = eventChain
+    .then(async () => {
+      const list = (await chrome.storage.local.get(EVENTS_KEY))[EVENTS_KEY] || [];
+      list.push(entry);
+      await chrome.storage.local.set({ [EVENTS_KEY]: list.slice(-EVENT_MAX) });
+    })
+    .catch(() => {});
+  return eventChain;
+}
 
 /* -------------------------------------------------------------- helpers --- */
 
@@ -285,7 +334,7 @@ async function liveSessionBelongsTo(id, account, { confirm = false } = {}) {
  * doesn't leave them holding a login the site has retired.
  */
 async function shareLoginWithSiblings(state, id, account) {
-  if (!PER_WORKSPACE.has(id) || !account?.email) return;
+  if (!PER_WORKSPACE.has(id) || !account?.email || account.needsRelogin) return; // never share a dead login
   const svc = service(id);
   const siblings = slot(state, id).accounts.filter((a) => a.id !== account.id && sameEmail(a.email, account.email));
   if (!siblings.length) return;
@@ -320,12 +369,22 @@ async function snapshotInto(state, id, account) {
   const svc = service(id);
   const cookies = await readCookies(svc, excludeFor(state, id), scopeFor(state, id));
   logCookieNames(`captured ${svc.label} "${account.label}"`, cookies);
+  const hash = await sessionHashOf(svc, cookies);
+  // The login the site already ended, read back out of the jar (it was restored
+  // there by a switch): saving it again must not mark it good. Before this check,
+  // switching away from a dead account cleared its flag, and the next cswap move
+  // landed on it and signed the browser out "again".
+  if (account.needsRelogin && hash && hash === account.sessionHash) {
+    logEvent("dead-login-kept", { service: id, account: account.label });
+    return false;
+  }
   await writeProfileCookies(state, account, cookies);
-  account.sessionHash = await sessionHashOf(svc, cookies);
+  account.sessionHash = hash;
   account.orgUuid = workspaceOf(svc, cookies) || account.orgUuid || null;
   account.savedAt = Date.now();
   account.needsRelogin = false;
   delete account.endedAt;
+  return true;
 }
 
 async function reloadTabs(id) {
@@ -524,6 +583,7 @@ async function addCurrentAccount(id, label) {
   const box = slot(state, id);
 
   const identity = await probeIdentity(id);
+  if (identity.signedOut) throw new Error(`${svc.site} says this browser is signed out. Log in first.`);
   const org = await liveWorkspaceOf(id, identity);
   let account = identity.email ? findByIdentity(box, identity.email, org) : null;
   if (account && account.orgUuid && org && account.orgUuid !== org) account = null;
@@ -552,6 +612,7 @@ async function addCurrentAccount(id, label) {
   account.email = identity.email || account.email || null;
   account.org = identity.org || account.org || null;
   await snapshotInto(state, id, account);
+  logEvent("saved", { service: id, account: account.label, during: (await addingNow())?.service === id ? "add account" : "save" });
   if (org) account.orgUuid = org;
   await shareLoginWithSiblings(state, id, account);
 
@@ -592,10 +653,28 @@ async function switchTo(id, accountId, source = "user") {
   await clearCookies(svc, exclude, scopeFor(state, id));
   const failed = await writeCookies(withWorkspaceCookie(id, target, targetCookies), exclude, svc, scopeFor(state, id));
   logCookieNames(`restored ${svc.label} "${target.label}"`, targetCookies);
+  await quietGooglePrompt(svc); // an expired account lands on the login page
 
   box.activeId = accountId;
   // A sign-in the site ended stays dead even though its cookie restores fine.
   target.needsRelogin = Boolean(target.endedAt) || !(await isLoggedIn(svc));
+  let rejected = false;
+  if (!target.needsRelogin) {
+    // Ask the site now rather than wait for a tab to be sent to /login: a
+    // session revoked while it sat saved looks like any other cookie.
+    const identity = await probeIdentity(id);
+    if (identity.signedOut) {
+      rejected = true;
+      target.needsRelogin = true;
+      target.endedAt = Date.now();
+    } else if (identity.email && target.email && !sameEmail(identity.email, target.email)) {
+      logEvent("restored-other-person", { service: id, account: target.label });
+    }
+  }
+  logEvent("switch", {
+    service: id, source, from: current?.label || null, to: target.label,
+    result: rejected ? "site rejected the saved login" : target.needsRelogin ? "needs sign-in" : "ok"
+  });
   await setState(state);
   if ((await addingNow())?.service === id) await chrome.storage.session.remove(ADDING_KEY);
   await chrome.storage.session.set({ [CHECK_KEY]: { id: accountId, service: id, until: Date.now() + 20_000 } });
@@ -657,11 +736,15 @@ async function startAddAccount(id) {
     await snapshotInto(state, id, current);
   }
   await clearCookies(svc, excludeFor(state, id), scopeFor(state, id));
+  // Without this, Google's One Tap signs the browser's Google account in before
+  // the user can choose which account to add.
+  await quietGooglePrompt(svc);
   box.activeId = null;
   await setState(state);
   // The login page we are about to open is not an expired session.
   await chrome.storage.session.remove(CHECK_KEY);
   await chrome.storage.session.set({ [ADDING_KEY]: { since: Date.now(), service: id } });
+  logEvent("add-account", { service: id, from: current?.label || null });
   await updateBadge(state, id);
   // Every other tab of the site still shows the old, now signed-out account:
   // reload them so none of them looks logged in while it isn't.
@@ -686,7 +769,9 @@ async function refreshActive(id) {
   if (!(await liveSessionBelongsTo(id, current, { confirm: true }))) {
     throw new Error(`The browser is not on "${current.label}" right now.`);
   }
-  await snapshotInto(state, id, current);
+  if (!(await snapshotInto(state, id, current))) {
+    throw new Error(`${svc.site} ended this sign-in: use Add account to log in to "${current.label}" again.`);
+  }
   const identity = await probeIdentity(id);
   if (identity.email) current.email = identity.email;
   if (identity.name) current.name = identity.name;
@@ -1399,6 +1484,7 @@ chrome.tabs.onUpdated.addListener(async (_tabId, info, tab) => {
     const account = slot(state, id).accounts.find((a) => a.id === check.id);
     if (!account || (await isLoggedIn(service(id)))) return;
     account.needsRelogin = true;
+    logEvent("login-page-after-switch", { service: id, account: account.label });
     await setState(state);
     await updateBadge(state, id);
   });
@@ -1495,6 +1581,7 @@ async function keepLiveSessionSaved(id) {
   await setState(state);
   await reloadTabs(id);
   console.info(`[Lockstep] kept ${from.label}'s renewed ${svc.label} sign-in, which arrived after the switch to`, active.label);
+  logEvent("late-renewal", { service: id, account: from.label, active: active.label });
 }
 
 // The site ended the sign-in: "Log out" on the site (or the session simply
@@ -1518,6 +1605,7 @@ chrome.cookies.onChanged.addListener(async ({ cookie, removed, cause }) => {
     await setState(state);
     await updateBadge(state, id);
     console.info(`[Lockstep] ${SERVICES[id].site} ended the saved sign-in of`, account.label);
+    logEvent("site-ended", { service: id, account: account.label, cause, sinceSwitchMs: lastSwitch[id] ? Date.now() - lastSwitch[id].at : null });
   }).catch((err) => console.warn("[Lockstep] sign-out check failed:", err?.message || err));
 });
 
@@ -1601,6 +1689,11 @@ const svcOf = (msg) => {
 
 const HANDLERS = {
   getState: () => viewModel(),
+  events: async () => ({ events: (await chrome.storage.local.get(EVENTS_KEY))[EVENTS_KEY] || [] }),
+  clearEvents: async () => {
+    await chrome.storage.local.remove(EVENTS_KEY);
+    return { events: [] };
+  },
   addCurrent: (msg) => exclusive(() => addCurrentAccount(svcOf(msg), msg.label)),
   switchTo: (msg) => exclusive(() => switchTo(svcOf(msg), msg.id, "user")),
   addAccount: (msg) => exclusive(() => startAddAccount(svcOf(msg))),

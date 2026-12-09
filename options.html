@@ -107,6 +107,20 @@
       </section>
 
       <section>
+        <h2>Sign-in history</h2>
+        <p class="hint">
+          Switches, Add account, and every time a site ended a sign-in, newest first. Kept in this
+          browser only, with account names and causes: no cookie values.
+        </p>
+        <div class="row">
+          <button id="events-refresh" class="ghost" type="button">Refresh</button>
+          <button id="events-copy" class="ghost" type="button">Copy</button>
+          <button id="events-clear" class="ghost" type="button">Clear</button>
+        </div>
+        <pre id="events" class="events"></pre>
+      </section>
+
+      <section>
         <h2>Claude cookies</h2>
         <label class="field">Cookie names to leave alone (one per line, <code>prefix*</code> allowed)
           <textarea id="s-exclude" rows="4" spellcheck="false"></textarea>

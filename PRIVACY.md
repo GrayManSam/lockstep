@@ -12,6 +12,15 @@ or workspace, and color, in `chrome.storage.local`. Nothing is synced to a Googl
 account. With the passphrase lock on, the cookies are encrypted with AES-GCM; the
 key is held in memory only until the browser closes.
 
+**Sign-in history, on this computer only:** the last 300 sign-in events (a switch,
+Add account, a site ending a sign-in, the CLI moving to another account), each with
+its time, the account's name or email, and the cause. It holds no cookie values. It
+is never sent anywhere; the options page shows it, and **Clear** deletes it.
+
+**Google's sign-in prompt:** on the sites' sign-in pages Lockstep sets Google's own
+`g_state` cookie, which tells Google's One Tap prompt to stay hidden, so that it
+can't sign in an account on its own while you add a different one.
+
 **Network requests:** the extension calls the service's own site with the
 cookies already in your browser, only to read the name and email of the account
 you save. These are claude.ai, chatgpt.com (`/api/auth/session`, whose access

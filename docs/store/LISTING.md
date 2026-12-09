@@ -94,7 +94,7 @@ The store assigned `edkkekeommhnneecpbpmkbegggemifmb`. It is `STORE_ID` in
 `lib/ids.js`, `bridge/install.sh` and `bridge/install.ps1`, so the store copy and
 the GitHub copy can hand accounts to each other and the bridge answers both.
 
-## For 0.3.0 (submit after 0.2.0 is approved)
+## For 0.3.0 (0.2.0 approved and public on 2026-12-09)
 
 **What changes on the listing**
 
@@ -123,7 +123,9 @@ updating asks for nothing new, and existing copies stay on.
 
 **Data usage:** unchanged. Authentication information (session cookies) is
 still stored only on the device and never sent anywhere. The privacy policy
-(PRIVACY.md) already covers the new sites.
+(PRIVACY.md) covers the new sites, the on-device sign-in history (names, times
+and causes, no cookie values) and the `g_state` cookie that keeps Google's One
+Tap prompt from signing in an account by itself.
 
 **Release steps:** merge `multi-service` into `main`, tag `v0.3.0`, then run
 `tools/build.sh` and upload `dist/lockstep-0.3.0-store.zip`.

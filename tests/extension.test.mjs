@@ -80,6 +80,9 @@ test("Add account keeps A, clears the jar (not Cloudflare), opens login", async 
   assert.equal(live("cf_clearance"), "CF-SECRET");
   assert.equal(v.state.activeId, null);
   assert.equal(chrome._calls.tabsUpdated.at(-1).url, "https://claude.ai/login");
+  const gState = [...chrome._jar.values()].find((c) => c.name === "g_state");
+  assert.ok(gState && gState.domain === "claude.ai" && !gState.httpOnly, "One Tap cooldown set on claude.ai");
+  assert.ok(JSON.parse(gState.value).i_p > Date.now() + 86400_000, "Google's prompt stays hidden");
 
   login("B", "SECRET-B1");
   const after = await message(chrome, "getState");
@@ -90,6 +93,16 @@ test("Add account keeps A, clears the jar (not Cloudflare), opens login", async 
   assert.equal(saved.adding, false);
   ids.B = saved.state.accounts.find((a) => a.email === PEOPLE.B.email).id;
   assert.equal(saved.state.accounts.find((a) => a.id === ids.B).label, PEOPLE.B.name);
+});
+
+test("Google's One Tap cooldown stays with the browser: never saved, cleared or restored", async () => {
+  const before = live("g_state");
+  assert.ok(before);
+  assert.ok(!stored().includes("i_p"), "g_state is not in any saved profile");
+  await message(chrome, "switchTo", { id: ids.A });
+  const after = JSON.parse(live("g_state"));
+  assert.ok(after.i_p >= JSON.parse(before).i_p, "a switch keeps (or extends) the cooldown");
+  await message(chrome, "switchTo", { id: ids.B });
 });
 
 test("switch restores every attribute and keeps a rotated sessionKey", async () => {
